@@ -88,7 +88,7 @@ fn main() -> Result<()> {
     aurora_common::set_app_oom_score();
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
         println!(
-            "aurora-store\n\
+            "aurora-store [--updates]\n\
              \n\
              Browses the application catalogue at $AURORA_STORE_URL (or the URL in\n\
              settings.json) and installs or removes Flatpak apps."
@@ -157,7 +157,8 @@ fn main() -> Result<()> {
     // state for the whole request). Show the cached or shipped copy at once,
     // then refresh in the background; with neither, the first frames are the
     // delivered skeleton.
-    app.library.check(false);
+    app.library
+        .check(env::args().nth(1).as_deref() == Some("--updates"));
     if let Some(loaded) = local_catalogue() {
         app.apply_loaded(loaded);
     }
@@ -1532,6 +1533,7 @@ impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
+        self.ui.output_scale = ctx.scale_factor();
         let (feedback, ime) = ctx.feedback_and_ime();
         self.draw_store(feedback, ime)
     }

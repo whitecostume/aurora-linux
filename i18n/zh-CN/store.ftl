@@ -112,3 +112,5 @@ could-not-open-log = 无法打开日志：{ $arg0 }
 no-search-results-title = 没有找到应用
 no-search-body = 换一个关键词，或浏览分类。第三方应用需来自已配置的 Flatpak 远程。
 browse-categories = 浏览分类
+runtime-group = 运行库与扩展
+flatpak-breakdown = 应用 { $arg0 } · 运行库与扩展 { $arg1 }

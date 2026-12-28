@@ -112,3 +112,5 @@ could-not-open-log = Protokoll konnte nicht geöffnet werden: { $arg0 }
 no-search-results-title = Keine Anwendungen gefunden
 no-search-body = Versuchen Sie ein anderes Stichwort oder stöbern Sie in den Kategorien. Drittanbieter-Apps müssen von einer eingerichteten Flatpak-Remote stammen.
 browse-categories = Kategorien durchsuchen
+runtime-group = Laufzeiten und Erweiterungen
+flatpak-breakdown = Apps: { $arg0 } · Laufzeiten und Erweiterungen: { $arg1 }

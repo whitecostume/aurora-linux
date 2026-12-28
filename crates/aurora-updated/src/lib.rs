@@ -10,7 +10,7 @@
 //! does not lose the staged/rolled-back information.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     env, fs,
     io::{BufRead, BufReader},
     os::{fd::AsRawFd, unix::process::CommandExt},
@@ -75,6 +75,11 @@ pub struct UpdateStatus {
     /// Pending Flatpak application/runtime updates, across the system and the
     /// caller's installation.
     pub flatpak_updates: u32,
+    /// Subset of flatpak_updates; old clients still receive the total.
+    pub flatpak_runtime_updates: u32,
+    pub flatpak_checked: bool,
+    pub apps_phase: Option<Phase>,
+    pub apps_message: String,
     pub flatpak_check_failed: bool,
     /// Detail for the Flatpak half: how many updates, or why the query failed.
     pub flatpak_message: String,
@@ -95,6 +100,10 @@ impl Default for UpdateStatus {
             staged: None,
             update_available: false,
             flatpak_updates: 0,
+            flatpak_runtime_updates: 0,
+            flatpak_checked: false,
+            apps_phase: None,
+            apps_message: String::new(),
             flatpak_check_failed: false,
             flatpak_message: String::new(),
             progress: 0.0,
@@ -209,6 +218,8 @@ struct Inner {
     flatpak_checks: Mutex<FlatpakChecks>,
     /// One mutating operation at a time.
     busy: AtomicBool,
+    system_busy: AtomicBool,
+    apps_checking: AtomicBool,
     /// Set by `Cancel` so the worker reports a cancellation, not a failure.
     cancelled: AtomicBool,
     child: Mutex<Option<UpdateChild>>,
@@ -249,8 +260,10 @@ struct AppUpdate {
 
 #[derive(Default)]
 struct FlatpakChecks {
-    system: Option<Result<u32, String>>,
-    users: HashMap<u32, Result<u32, String>>,
+    bulk: Option<(u32, Phase, String)>,
+    revision: u64,
+    system: Option<Result<BTreeSet<String>, String>>,
+    users: HashMap<u32, Result<BTreeSet<String>, String>>,
 }
 
 impl FlatpakChecks {
@@ -261,20 +274,32 @@ impl FlatpakChecks {
         ];
         let mut notes = Vec::new();
         let mut total = 0u32;
+        let mut runtimes = 0u32;
         for (label, result) in entries {
             match result {
-                Some(Ok(count)) => total += count,
+                Some(Ok(refs)) => {
+                    total += refs.len() as u32;
+                    runtimes += refs.iter().filter(|r| r.starts_with("runtime/")).count() as u32;
+                }
                 Some(Err(error)) => notes.push(format!("{label}: {error}")),
                 None => {}
             }
         }
+        status.flatpak_checked = self.system.is_some() && self.users.contains_key(&uid);
+        if let Some((owner, phase, message)) = &self.bulk
+            && *owner == uid
+        {
+            status.apps_phase = Some(*phase);
+            status.apps_message.clone_from(message);
+        }
         status.flatpak_updates = total;
+        status.flatpak_runtime_updates = runtimes;
         status.flatpak_check_failed = !notes.is_empty();
         status.flatpak_message = if status.flatpak_check_failed {
             notes.join("; ")
         } else if total > 0 {
             format!(
-                "{total} application update{}",
+                "{total} Flatpak update{}",
                 if total == 1 { "" } else { "s" }
             )
         } else {
@@ -302,6 +327,8 @@ impl UpdateService {
                 status: Mutex::new(status),
                 flatpak_checks: Mutex::new(FlatpakChecks::default()),
                 busy: AtomicBool::new(false),
+                system_busy: AtomicBool::new(false),
+                apps_checking: AtomicBool::new(false),
                 cancelled: AtomicBool::new(false),
                 child: Mutex::new(None),
                 connection: Mutex::new(None),
@@ -421,11 +448,11 @@ impl Inner {
 
     /// Run a read-only Flatpak listing and count the refs it reports. Async so a
     /// slow remote cannot stall `GetStatus` while a check is in flight.
-    async fn flatpak_list_count(
+    async fn flatpak_pending_refs(
         &self,
         user_install: bool,
         user: Option<&SessionUser>,
-    ) -> Result<u32> {
+    ) -> Result<BTreeSet<String>> {
         let (program, args) = self
             .flatpak_invocation(
                 &["remote-ls", "--updates", "--columns=ref"],
@@ -454,20 +481,23 @@ impl Inner {
                     .unwrap_or_else(|| format!("flatpak exited with {}", output.status))
             );
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count() as u32)
+        Ok(aurora_apps::store::pending_refs(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
     }
 
     /// Probe both installations, keeping the caller's result off the public
     /// status record and signal. A failure in either probe leaves the OS
     /// check and the other installation's count available.
-    async fn check_flatpak_updates(&self, uid: u32) {
+    async fn check_flatpak_updates(&self, uid: u32) -> fdo::Result<()> {
+        if self.apps_checking.swap(true, Ordering::SeqCst) {
+            return Err(fdo::Error::Failed("application check in progress".into()));
+        }
+        let revision = self.flatpak_checks.lock().unwrap().revision;
         let (system, user) =
-            futures_lite::future::zip(self.flatpak_list_count(false, None), async {
+            futures_lite::future::zip(self.flatpak_pending_refs(false, None), async {
                 let user = flatpak_user(uid)?;
-                self.flatpak_list_count(true, user.as_ref()).await
+                self.flatpak_pending_refs(true, user.as_ref()).await
             })
             .await;
         let report_error = |label, error: anyhow::Error| {
@@ -475,10 +505,16 @@ impl Inner {
             error.to_string()
         };
         let mut checks = self.flatpak_checks.lock().unwrap();
+        // A Store transaction may have installed a ref during the probe.
+        self.apps_checking.store(false, Ordering::SeqCst);
+        if checks.revision != revision {
+            return Ok(());
+        }
         checks.system = Some(system.map_err(|error| report_error("system", error)));
         checks
             .users
             .insert(uid, user.map_err(|error| report_error("user", error)));
+        Ok(())
     }
 
     fn start_apps(self: &Arc<Self>, uid: u32) -> fdo::Result<()> {
@@ -493,12 +529,8 @@ impl Inner {
             ));
         }
         self.cancelled.store(false, Ordering::SeqCst);
-        self.set_status(|status| {
-            status.phase = Phase::Applying;
-            status.progress = 0.0;
-            status.message = "Updating applications".to_string();
-        });
-        self.emit_state();
+        self.flatpak_checks.lock().unwrap().bulk =
+            Some((uid, Phase::Applying, "Updating applications".into()));
         let inner = Arc::clone(self);
         std::thread::spawn(move || inner.apps_worker(uid, user.as_ref()));
         Ok(())
@@ -538,6 +570,20 @@ impl Inner {
         let inner = Arc::clone(self);
         std::thread::spawn(move || {
             let result = inner.run_app_update(serial, user_install, user.as_ref(), &reference);
+            if result.is_ok() {
+                // Invalidate only the completed ref in the right installation.
+                // The caller's update list must never leak to other sessions.
+                let mut checks = inner.flatpak_checks.lock().unwrap();
+                checks.revision += 1;
+                let scope = if user_install {
+                    checks.users.get_mut(&uid)
+                } else {
+                    checks.system.as_mut()
+                };
+                if let Some(Ok(refs)) = scope {
+                    refs.remove(&reference);
+                }
+            }
             // Finish the child and free the shared gate before exposing completion
             // so an immediately queued Store update can acquire it.
             inner.busy.store(false, Ordering::SeqCst);
@@ -564,9 +610,14 @@ impl Inner {
         user: Option<&SessionUser>,
         reference: &str,
     ) -> Result<()> {
+        let kind = if reference.starts_with("runtime/") {
+            "--runtime"
+        } else {
+            "--app"
+        };
         let (program, args) = self
             .flatpak_invocation(
-                &["update", "-y", "--noninteractive", "--app", "--", reference],
+                &["update", "-y", "--noninteractive", kind, "--", reference],
                 user_install,
                 user,
             )
@@ -613,40 +664,35 @@ impl Inner {
 
     fn apps_worker(self: Arc<Self>, uid: u32, user: Option<&SessionUser>) {
         let result = self.run_flatpak_updates(uid, user);
-        if self.cancelled.load(Ordering::SeqCst) {
-            self.set_status(|status| {
-                status.phase = Phase::Idle;
-                status.progress = 0.0;
-                status.message = "Application update cancelled".to_string();
-            });
+        let (phase, message) = if self.cancelled.load(Ordering::SeqCst) {
+            (Phase::Idle, "Application update cancelled".into())
         } else {
             match result {
-                Ok(()) => self.set_status(|status| {
-                    status.phase = Phase::Idle;
-                    status.last_checked = Some(now_seconds());
-                    status.message = "Applications updated".to_string();
-                }),
-                Err(err) => self.set_status(|status| {
-                    status.phase = Phase::Failed;
-                    status.message = err.to_string();
-                }),
+                Ok(()) => (Phase::Idle, "Applications updated".into()),
+                Err(err) => (Phase::Failed, err.to_string()),
             }
-        }
+        };
         *self.child.lock().unwrap() = None;
+        let mut checks = self.flatpak_checks.lock().unwrap();
+        checks.revision += 1;
+        checks.bulk = Some((uid, phase, message));
         self.busy.store(false, Ordering::SeqCst);
-        self.emit_state();
     }
 
     fn run_flatpak_updates(&self, uid: u32, user: Option<&SessionUser>) -> Result<()> {
         if effective_uid() == 0 {
             self.run_flatpak_update(false, None)?;
-            self.flatpak_checks.lock().unwrap().system = None;
+            self.flatpak_checks.lock().unwrap().system = Some(Ok(BTreeSet::new()));
             if self.cancelled.load(Ordering::SeqCst) {
                 bail!("flatpak update cancelled");
             }
         }
         self.run_flatpak_update(true, user)?;
-        self.flatpak_checks.lock().unwrap().users.remove(&uid);
+        self.flatpak_checks
+            .lock()
+            .unwrap()
+            .users
+            .insert(uid, Ok(BTreeSet::new()));
         Ok(())
     }
 
@@ -737,6 +783,15 @@ impl Inner {
             .lock()
             .unwrap()
             .add_to_status(&mut status, uid);
+        if self
+            .app_results
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|job| job.uid == uid && job.running)
+        {
+            status.apps_phase = Some(Phase::Applying);
+        }
         status.json()
     }
 
@@ -820,15 +875,28 @@ impl Inner {
         }
     }
 
-    async fn check(&self, uid: u32) -> fdo::Result<()> {
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(fdo::Error::Failed(
-                "another update operation is running".to_string(),
-            ));
+    // Image probes can run alongside Store transactions. Writes still share
+    // the child slot and cancellation gate across both kinds of updates.
+    fn begin_system(&self, write: bool) -> fdo::Result<()> {
+        let busy = || fdo::Error::Failed("another update operation is running".into());
+        if self.system_busy.swap(true, Ordering::SeqCst) {
+            return Err(busy());
+        }
+        if write && self.busy.swap(true, Ordering::SeqCst) {
+            self.system_busy.store(false, Ordering::SeqCst);
+            return Err(busy());
+        }
+        Ok(())
+    }
+
+    async fn check_system(&self) -> fdo::Result<()> {
+        self.begin_system(false)?;
+        if matches!(
+            self.status.lock().unwrap().phase,
+            Phase::Staged | Phase::Rebooting
+        ) {
+            self.system_busy.store(false, Ordering::SeqCst);
+            return Ok(());
         }
         self.set_status(|status| {
             status.phase = Phase::Checking;
@@ -850,7 +918,7 @@ impl Inner {
                     .await?,
             )
         };
-        let (output, ()) = futures_lite::future::zip(output, self.check_flatpak_updates(uid)).await;
+        let output = output.await;
         let result = output
             .map_err(|err| format!("cannot check for updates: {err}"))
             .and_then(|output| {
@@ -867,8 +935,6 @@ impl Inner {
                 });
                 Ok((available, message))
             });
-        // Keep Checking visible until both checks finish, even when bootc
-        // finishes first. Settings uses the phase to enable the action buttons.
         self.set_status(|status| match &result {
             Ok((available, message)) => {
                 status.phase = Phase::Idle;
@@ -881,7 +947,7 @@ impl Inner {
                 status.message = message.clone();
             }
         });
-        self.busy.store(false, Ordering::SeqCst);
+        self.system_busy.store(false, Ordering::SeqCst);
         self.emit_state();
         result.map(|_| ()).map_err(fdo::Error::Failed)
     }
@@ -889,15 +955,7 @@ impl Inner {
     fn start_download(self: &Arc<Self>) -> fdo::Result<()> {
         {
             let _guard = self.child.lock().unwrap();
-            if self
-                .busy
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                return Err(fdo::Error::Failed(
-                    "another update operation is running".to_string(),
-                ));
-            }
+            self.begin_system(true)?;
             self.cancelled.store(false, Ordering::SeqCst);
         }
         self.set_status(|status| {
@@ -937,6 +995,7 @@ impl Inner {
             status.download = None;
             persist(&self.state_path, &status);
             self.busy.store(false, Ordering::SeqCst);
+            self.system_busy.store(false, Ordering::SeqCst);
         }
         self.emit_state();
     }
@@ -1225,15 +1284,7 @@ impl Inner {
     }
 
     fn rollback(&self) -> fdo::Result<()> {
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(fdo::Error::Failed(
-                "another update operation is running".to_string(),
-            ));
-        }
+        self.begin_system(true)?;
         let failure = match Command::new(&self.bootc).arg("rollback").output() {
             Err(err) => Some(format!("cannot run bootc rollback: {err}")),
             Ok(output) if !output.status.success() => {
@@ -1247,6 +1298,7 @@ impl Inner {
                 status.message = message.clone();
             });
             self.busy.store(false, Ordering::SeqCst);
+            self.system_busy.store(false, Ordering::SeqCst);
             self.emit_state();
             return Err(fdo::Error::Failed(message));
         }
@@ -1259,6 +1311,7 @@ impl Inner {
             status.message = "Rollback staged; restarting".to_string();
         });
         self.busy.store(false, Ordering::SeqCst);
+        self.system_busy.store(false, Ordering::SeqCst);
         self.emit_state();
         spawn_reboot();
         Ok(())
@@ -1768,6 +1821,10 @@ fn load_status(path: &Path) -> Option<UpdateStatus> {
     // Earlier releases stored a merged Flatpak result from whichever user
     // logind selected. Its owner is unknown, so keep only the OS state.
     status.flatpak_updates = 0;
+    status.flatpak_runtime_updates = 0;
+    status.flatpak_checked = false;
+    status.apps_phase = None;
+    status.apps_message.clear();
     status.flatpak_check_failed = false;
     status.flatpak_message.clear();
     status.download = None;
@@ -1798,6 +1855,14 @@ pub async fn wait_for_completion(
     connection: &Connection,
     timeout: Duration,
 ) -> Result<UpdateStatus> {
+    wait_for_operation(connection, timeout, false).await
+}
+
+pub async fn wait_for_operation(
+    connection: &Connection,
+    timeout: Duration,
+    apps: bool,
+) -> Result<UpdateStatus> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let reply = connection
@@ -1812,10 +1877,12 @@ pub async fn wait_for_completion(
             .context("querying update status")?;
         let json: String = reply.body().deserialize().context("decoding status")?;
         let status: UpdateStatus = serde_json::from_str(&json).context("parsing status")?;
-        if status.phase != Phase::Downloading
-            && status.phase != Phase::Checking
-            && status.phase != Phase::Applying
-        {
+        let done = if apps {
+            status.apps_phase != Some(Phase::Applying)
+        } else {
+            !matches!(status.phase, Phase::Downloading | Phase::Checking)
+        };
+        if done {
             return Ok(status);
         }
         if std::time::Instant::now() >= deadline {
@@ -1837,14 +1904,40 @@ impl UpdateService {
         Ok(self.inner.status_json_for(uid))
     }
 
-    /// Ask bootc whether a newer image is available. Read-only.
+    async fn check_system(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.check_system().await?;
+        Ok(self.inner.status_json_for(uid))
+    }
+
+    async fn check_apps(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.check_flatpak_updates(uid).await?;
+        Ok(self.inner.status_json_for(uid))
+    }
+
+    /// Combined check for existing command-line clients.
     async fn check(
         &self,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> fdo::Result<String> {
         let uid = caller_uid(connection, &header).await?;
-        self.inner.check(uid).await?;
+        let (result, apps) = futures_lite::future::zip(
+            self.inner.check_system(),
+            self.inner.check_flatpak_updates(uid),
+        )
+        .await;
+        result?;
+        apps?;
         Ok(self.inner.status_json_for(uid))
     }
 
@@ -1927,6 +2020,24 @@ impl UpdateService {
             .ok_or_else(|| fdo::Error::InvalidArgs("expected an application ref".into()))?;
         self.inner
             .authorize(connection, &header, "apply-app")
+            .await?;
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.start_app(uid, user_install, reference)
+    }
+
+    /// Keep the app-only protocol strict. Components use the same authorization,
+    /// user identity, transaction gate and per-caller result queue.
+    async fn apply_runtime(
+        &self,
+        user_install: bool,
+        reference: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<u64> {
+        let reference = aurora_apps::store::runtime_ref(reference)
+            .ok_or_else(|| fdo::Error::InvalidArgs("expected a runtime ref".into()))?;
+        self.inner
+            .authorize(connection, &header, "apply-runtime")
             .await?;
         let uid = caller_uid(connection, &header).await?;
         self.inner.start_app(uid, user_install, reference)
@@ -2111,6 +2222,10 @@ mod tests {
             staged: Some("v2".to_string()),
             update_available: true,
             flatpak_updates: 2,
+            flatpak_runtime_updates: 0,
+            flatpak_checked: true,
+            apps_phase: None,
+            apps_message: String::new(),
             flatpak_check_failed: true,
             flatpak_message: "2 application updates".to_string(),
             progress: 1.0,
@@ -2145,8 +2260,17 @@ mod tests {
             ..UpdateStatus::default()
         };
         let mut checks = service.inner.flatpak_checks.lock().unwrap();
-        checks.system = Some(Ok(2));
-        checks.users.insert(1000, Ok(4));
+        checks.system = Some(Ok([
+            "app/org.example.Test/x86_64/stable".into(),
+            "runtime/org.example.Platform/x86_64/25.08".into(),
+        ]
+        .into()));
+        checks.users.insert(
+            1000,
+            Ok((0..4)
+                .map(|i| format!("app/org.example.Test{i}/x86_64/stable"))
+                .collect()),
+        );
         checks.users.insert(1001, Err("private remote name".into()));
         drop(checks);
 
@@ -2154,6 +2278,7 @@ mod tests {
             serde_json::from_str(&service.inner.status_json_for(uid)).unwrap()
         };
         assert_eq!(status_for(1000).flatpak_updates, 6);
+        assert_eq!(status_for(1000).flatpak_runtime_updates, 1);
         let failed = status_for(1001);
         assert_eq!(failed.flatpak_updates, 2);
         assert!(failed.flatpak_check_failed);
@@ -2181,6 +2306,10 @@ mod tests {
             staged: Some("v2".into()),
             phase: Phase::Staged,
             flatpak_updates: 2,
+            flatpak_runtime_updates: 0,
+            flatpak_checked: true,
+            apps_phase: None,
+            apps_message: String::new(),
             flatpak_check_failed: true,
             flatpak_message: "previous user diagnostics".into(),
             ..UpdateStatus::default()

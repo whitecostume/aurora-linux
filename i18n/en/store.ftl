@@ -112,3 +112,5 @@ could-not-open-log = Could not open the log: { $arg0 }
 no-search-results-title = No applications found
 no-search-body = Try another keyword, or browse the categories. Third-party apps must come from a configured Flatpak remote.
 browse-categories = Browse categories
+runtime-group = Runtimes and extensions
+flatpak-breakdown = Apps: { $arg0 } · Runtimes and extensions: { $arg1 }

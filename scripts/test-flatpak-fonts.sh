@@ -162,7 +162,18 @@ list)
         fi
     fi
     ;;
-build-export) exit 0 ;;
+build-export)
+    target="$3/refs/heads/runtime/org.freedesktop.Platform.fonts.Aurora/$(uname -m)"
+    mkdir -p "$target"
+    echo commit >"$target/$5"
+    ;;
+info)
+    case "$3" in
+        --show-origin) echo aurora-origin ;;
+        --show-commit) echo commit ;;
+        --show-location) echo "$AURORA_FONT_TREE" ;;
+    esac ;;
+remotes) printf 'aurora-origin\tfile://%s\n' "$AURORA_FONT_REPO" ;;
 install) exit 0 ;;
 esac
 exit 0
@@ -186,26 +197,28 @@ grep -q "build-export --files=files $TMP/repo $EXT 24.08" "$FAKE_LOG" \
 grep -q "install --system --noninteractive $TMP/repo org.freedesktop.Platform.fonts.Aurora//24.08" \
     "$FAKE_LOG" || fail "the install call is wrong: $(cat "$FAKE_LOG")"
 
-# Already installed: no second install.
+command_line="$(grep '^build-export ' "$FAKE_LOG")"
+# Already installed: no second export or install.
 : >"$FAKE_LOG"
 env PATH="$FAKEBIN:$PATH" FAKE_EXT_INSTALLED=1 \
     AURORA_FONT_TREE="$EXT" AURORA_FONT_REPO="$TMP/repo" \
     "$INSTALLER" >>"$TMP/installer.log" 2>&1 \
     || fail "the installer failed when the extension was already present"
-if grep -q "^install " "$FAKE_LOG"; then
+if grep -Eq "^(install|build-export|update) " "$FAKE_LOG"; then
     fail "the installer reinstalled an extension that was already there"
 fi
 
 # The fake cannot catch Flatpak trying to export usr/ for [Runtime] metadata.
 # Replay the exact export, then deploy offline into an isolated installation.
 if command -v flatpak >/dev/null; then
-    command_line="$(grep '^build-export ' "$FAKE_LOG")"
     read -r -a export_args <<<"$command_line"
+    export_args[2]="$TMP/real-repo"
     flatpak "${export_args[@]}" >/dev/null
     env XDG_DATA_HOME="$TMP/flatpak-data" XDG_CONFIG_HOME="$TMP/flatpak-config" \
         XDG_CACHE_HOME="$TMP/flatpak-cache" \
-        flatpak install --user --no-deps --noninteractive "$TMP/repo" \
+        flatpak install --user --no-deps --noninteractive "$TMP/real-repo" \
         org.freedesktop.Platform.fonts.Aurora//24.08
+    bash "$ROOT/scripts/test-flatpak-font-sync.sh" "$INSTALLER" "$EXT"
 fi
 
 # No runtime: skip cleanly instead of failing the boot.

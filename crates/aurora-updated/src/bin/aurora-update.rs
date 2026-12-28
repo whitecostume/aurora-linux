@@ -98,9 +98,10 @@ async fn run(connection: &Connection, args: &Args, bus: BusKind) -> Result<()> {
         }
         Command::Apps { timeout } => {
             call(connection, "ApplyApps", &()).await?;
-            let status = wait_for_completion(connection, Duration::from_secs(*timeout))
-                .await
-                .context("waiting for the application update")?;
+            let status =
+                aurora_updated::wait_for_operation(connection, Duration::from_secs(*timeout), true)
+                    .await
+                    .context("waiting for the application update")?;
             print_status(&status, args.json)?;
         }
         Command::Rollback => {
@@ -147,6 +148,9 @@ fn print_status(status: &UpdateStatus, json: bool) -> Result<()> {
     }
     let current = status.current.as_deref().unwrap_or("unknown");
     let staged = status.staged.as_deref().unwrap_or("none");
+    if !status.apps_message.is_empty() {
+        println!("apps: {}", status.apps_message);
+    }
     println!("phase:   {:?}", status.phase);
     println!("current: {current}");
     println!("staged:  {staged}");
@@ -169,10 +173,16 @@ fn print_status(status: &UpdateStatus, json: bool) -> Result<()> {
         }
     }
     if status.flatpak_updates > 0 {
-        println!("apps:    {} pending", status.flatpak_updates);
+        println!(
+            "apps:    {} pending",
+            status
+                .flatpak_updates
+                .saturating_sub(status.flatpak_runtime_updates)
+        );
+        println!("runtimes: {} pending", status.flatpak_runtime_updates);
     }
     if !status.flatpak_message.is_empty() {
-        println!("apps:    {}", status.flatpak_message);
+        println!("flatpak: {}", status.flatpak_message);
     }
     println!("message: {}", status.message);
     if let Some(checked) = status.last_checked {

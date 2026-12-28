@@ -35,6 +35,7 @@ case "${1:-} ${2:-}" in
         printf '{"status":{"booted":{"image":{"version":"aurora-41.20261201"}},"staged":null}}\n'
         ;;
     "upgrade --check")
+        if [[ -f "$0.fail" ]]; then echo offline >&2; exit 2; fi
         echo "Update available for: docker://ghcr.io/whitecostume/aurora:beta"
         exit 0
         ;;
@@ -91,12 +92,27 @@ for _ in $(seq 1 200); do
     fi
     sleep 0.02
 done
-# A check makes the tab show "Update available", the more interesting state.
-dbus-send --session --print-reply --dest=org.aurora.Update1 \
-    /org/aurora/Update1 org.aurora.Update1.Check >/dev/null 2>&1
-status=$(dbus-send --session --print-reply=literal --dest=org.aurora.Update1 \
-    /org/aurora/Update1 org.aurora.Update1.GetStatus)
+probe() {
+    dbus-send --session --print-reply=literal --dest=org.aurora.Update1 \
+        /org/aurora/Update1 "org.aurora.Update1.$1"
+}
+status=$(probe CheckSystem)
+grep -q '"update_available":true' <<<"$status"
+grep -q '"flatpak_checked":false' <<<"$status"
+touch "$TMP/bootc.fail"
+status=$(probe CheckApps)
+grep -q '"phase":"idle"' <<<"$status"
+grep -q '"update_available":true' <<<"$status"
+grep -q '"flatpak_checked":true' <<<"$status"
 grep -q '"flatpak_updates":1' <<<"$status"
+grep -q '"flatpak_check_failed":true' <<<"$status"
+if probe CheckSystem >/dev/null 2>&1; then exit 1; fi
+status=$(probe CheckApps)
+grep -q '"phase":"failed"' <<<"$status"
+grep -q '"flatpak_updates":1' <<<"$status"
+rm "$TMP/bootc.fail"
+status=$(probe CheckSystem)
+grep -q '"phase":"idle"' <<<"$status"
 grep -q '"flatpak_check_failed":true' <<<"$status"
 SCENE
 

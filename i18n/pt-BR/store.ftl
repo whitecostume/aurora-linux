@@ -112,3 +112,5 @@ could-not-open-log = Não foi possível abrir o registro: { $arg0 }
 no-search-results-title = Nenhum aplicativo encontrado
 no-search-body = Tente outra palavra-chave ou navegue pelas categorias. Aplicativos de terceiros devem vir de um repositório Flatpak configurado.
 browse-categories = Navegar por categorias
+runtime-group = Ambientes de execução e extensões
+flatpak-breakdown = Apps: { $arg0 } · Ambientes e extensões: { $arg1 }

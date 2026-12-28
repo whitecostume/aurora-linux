@@ -1125,7 +1125,7 @@ for arg do
 done
 case "$method" in
     org.aurora.Update1.GetStatus) cat "$AURORA_TEST_UPDATES" ;;
-    org.aurora.Update1.Check)
+    org.aurora.Update1.CheckSystem)
         printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
     org.aurora.Update1.Download)
         printf '{"phase":"downloading","progress":0.62,"download_bytes_per_second":12500000,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;

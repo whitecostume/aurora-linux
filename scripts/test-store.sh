@@ -72,7 +72,13 @@ printf '%s\n' "$*" >> "$base/flatpak.log"
 scope="${1#--}"
 shift
 case "$1" in
-    list) cat "$base/inventory/$scope" ;;
+    list)
+        if [[ "$2" == --runtime ]]; then
+            if [[ -f "$base/inventory/$scope-components" ]]; then cat "$base/inventory/$scope-components"; fi
+        else
+            cat "$base/inventory/$scope"
+        fi
+        ;;
     remote-ls)
         case "${!#}" in
             flathub) cat "$base/inventory/$scope-updates" ;;
@@ -196,7 +202,9 @@ render() {
         --no-xwayland --screenshot "$frame" "${options[@]}" > "$TMP/comp.log" 2>&1 &
     COMP=$!
     wait_for_socket "$socket" || fail 'compositor socket missing'
-    env WAYLAND_DISPLAY="$socket" "$@" "$CARGO_TARGET_DIR/debug/aurora-store" > "$TMP/app.log" 2>&1 &
+    local launch=()
+    if [[ "$scene" == runtime-* ]]; then launch+=(--updates); fi
+    env WAYLAND_DISPLAY="$socket" "$@" "$CARGO_TARGET_DIR/debug/aurora-store" "${launch[@]}" > "$TMP/app.log" 2>&1 &
     APP=$!
     wait "$COMP" || fail 'headless compositor exited with an error'
     COMP=
@@ -307,6 +315,15 @@ render updates-current-dark '1155,187' reference AURORA_STORE_VIEW=updates
 expect 'state=updates .*rows=0 pending=0 active=0 failed=0'
 grep -Fxq -- "--system update -y --noninteractive --app -- $editor" "$TMP/flatpak.log" || fail 'all updates did not target the remaining system ref'
 
+runtime="runtime/org.freedesktop.Platform/$arch/25.08"
+printf '%s\tflathub\n' "${runtime#runtime/}" >"$TMP/inventory/system-components"
+printf '%s\n' "$runtime" >"$TMP/inventory/system-updates"
+render runtime-only '' reference
+expect 'page=Updates .*rows=0 pending=1 .*runtime_rows=1'
+render runtime-applied '' reference AURORA_STORE_UPDATE=org.freedesktop.Platform
+expect 'page=Updates .*rows=0 pending=0'
+grep -Fxq -- "--system update -y --noninteractive --runtime -- $runtime" "$TMP/flatpak.log" || fail 'runtime did not use its exact ref'
+rm "$TMP/inventory/system-components"
 render install-dark '' reference AURORA_STORE_SELECT=org.gnome.Loupe AURORA_STORE_INSTALL=org.gnome.Loupe
 expect 'id=org.gnome.Loupe shots=2 .*installed=true'
 grep -Fxq -- "--user install -y --noninteractive --or-update flathub app/org.gnome.Loupe/$arch/stable" "$TMP/flatpak.log" || fail 'install did not use the current account'

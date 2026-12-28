@@ -90,7 +90,7 @@ case "$*" in
         if [ "$TRANSFER" = staged ]; then
             echo '{"phase":"staged","staged":"v1.2.3"}'
         else
-            printf '{"phase":"downloading","download":{"stage":"%s","bytes":1940904220,"total":3130490669},"download_bytes_per_second":5000000}\n' "$TRANSFER"
+            printf '{"phase":"downloading","flatpak_checked":true,"flatpak_updates":2,"flatpak_runtime_updates":1,"download":{"stage":"%s","bytes":1940904220,"total":3130490669},"download_bytes_per_second":5000000}\n' "$TRANSFER"
         fi ;;
     *) exit 1 ;;
 esac
@@ -159,7 +159,7 @@ for case in ["pulling", "light", "compact", "125x", "150x", "200x"]:
     assert abs(fill[2] - track[2] * 1940904220 / 3130490669) <= 0.5, (track, fill)
 required = [
     "about.hero", "about.emblem", "about.device_name", "about.rename",
-    "about.updates", "about.update_check", "about.flatpak_store",
+    "about.updates", "about.update_check", "about.apps", "about.apps_check", "about.flatpak_store",
     "about.advanced_toggle", "about.hardware", "about.copy",
     "about.drivers_link", "about.storage_bar", "about.storage_link",
     "about.legal", "about.licenses_link",
@@ -175,13 +175,13 @@ cp = base["about.copy"]
 assert cp[0] + cp[2] <= hw[0] + hw[2], f"copy button overflows hardware card: {cp} vs {hw}"
 assert cp[0] > hw[0] + hw[2] // 2, f"copy button not right-aligned: {cp} vs {hw}"
 # Cards stack strictly vertically without overlap
-for a, b in [("about.hero", "about.updates"), ("about.updates", "about.hardware"), ("about.hardware", "about.legal")]:
+for a, b in [("about.hero", "about.updates"), ("about.updates", "about.apps"), ("about.apps", "about.hardware"), ("about.hardware", "about.legal")]:
     assert base[a][1] + base[a][3] < base[b][1], f"{a} overlaps {b}: {base[a]} vs {base[b]}"
 
 # Multi-scale geometry drift <= 0.5 px (here integer logical px => <= 1 px rounding tolerance, check exact match on structural boxes)
 for scale_case in ["about-dark-125x", "about-dark-150x", "about-dark-200x"]:
     other, _ = parse_rects(scale_case)
-    for k in ["about.hero", "about.emblem", "about.updates", "about.hardware", "about.storage_bar", "about.legal"]:
+    for k in ["about.hero", "about.emblem", "about.updates", "about.apps", "about.hardware", "about.storage_bar", "about.legal"]:
         assert k in other, f"missing {k} in {scale_case}"
         drift = max(abs(a - b) for a, b in zip(base[k], other[k]))
         assert drift <= 1, f"{scale_case} {k} drifted by {drift} px: {base[k]} vs {other[k]}"

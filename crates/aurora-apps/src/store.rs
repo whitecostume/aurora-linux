@@ -145,6 +145,27 @@ pub fn app_ref(value: &str) -> Option<String> {
         .then(|| format!("app/{value}"))
 }
 
+/// Runtime updates must carry an explicit kind. Never let ApplyApp accept
+/// a runtime or let a partial ref select an arbitrary branch.
+pub fn runtime_ref(value: &str) -> Option<String> {
+    let rest = value.strip_prefix("runtime/")?;
+    if rest.starts_with("app/") {
+        return None;
+    }
+    app_ref(rest).map(|_| value.to_owned())
+}
+
+/// Shared by the Store inventory and the caller-scoped updater. With both
+/// kinds enabled, flatpak remote-ls emits app/ or runtime/ on every ref.
+pub fn pending_refs(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter_map(|line| {
+            let reference = line.trim();
+            runtime_ref(reference).or_else(|| app_ref(reference))
+        })
+        .collect()
+}
+
 pub fn parse_inventory(text: &str, scope: Scope) -> Vec<InstalledApp> {
     text.lines()
         .filter_map(|line| {
@@ -977,6 +998,22 @@ fn is_dir(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn update_kinds_are_distinct_and_exact() {
+        let input = "app/org.example.Editor/x86_64/stable\nruntime/org.example.Platform/x86_64/25.08\nruntime/org.example.Platform/x86_64/25.08\n";
+        assert_eq!(pending_refs(input).len(), 2);
+        for bad in [
+            "app/org.example.Editor/x86_64/stable",
+            "runtime/--help/x86_64/stable",
+            "runtime/org.example.Platform",
+            "runtime/app/foo/bar",
+            "runtime/org.example.Platform/x86_64/../other",
+        ] {
+            assert!(runtime_ref(bad).is_none());
+        }
+        assert!(app_ref("runtime/org.example.Platform/x86_64/25.08").is_none());
+    }
 
     /// Tests that change process-wide environment variables take this lock:
     /// the store reads `AURORA_STORE_URL`, `AURORA_STORE_CACHE`,

@@ -128,8 +128,7 @@ impl SystemPage {
                 ),
                 Control::primary(
                     tr::Key::Install,
-                    (update.phase == "staged" || update.flatpak_updates > 0)
-                        .then_some(Action::UpdateApply),
+                    (update.phase == "staged").then_some(Action::UpdateApply),
                 ),
             ],
             None,

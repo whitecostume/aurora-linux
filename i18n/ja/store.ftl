@@ -112,3 +112,5 @@ could-not-open-log = ログを開けませんでした：{ $arg0 }
 no-search-results-title = アプリが見つかりません
 no-search-body = 別のキーワードを試すか、カテゴリを閲覧してください。サードパーティ製アプリは設定済みの Flatpak リモートから提供される必要があります。
 browse-categories = カテゴリを見る
+runtime-group = ランタイムと拡張機能
+flatpak-breakdown = アプリ { $arg0 } · ランタイムと拡張機能 { $arg1 }

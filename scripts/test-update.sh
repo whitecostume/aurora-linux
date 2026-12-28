@@ -150,6 +150,11 @@ if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aur
     exit 1
 fi
 grep -qi "access denied\|not authorized\|system bus" "$DENIED_STATE/app.out" || { cat "$DENIED_STATE/app.out" >&2; exit 1; }
+if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aurora/Update1 org.aurora.Update1 ApplyRuntime bs true runtime/org.example.Platform/x86_64/stable >"$DENIED_STATE/runtime.out" 2>&1; then
+    echo "unauthorized runtime update unexpectedly succeeded" >&2
+    exit 1
+fi
+grep -Eqi "access denied|not authorized|system bus" "$DENIED_STATE/runtime.out"
 # A8: account administration moved to org.aurora.Accounts1 (aurora-accountsd).
 if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aurora/Update1 org.aurora.Update1 ListAccounts >"$DENIED_STATE/accounts.out" 2>&1; then
     echo "org.aurora.Update1 must not expose ListAccounts" >&2
@@ -181,6 +186,11 @@ grep -q 'expected an application ref' "$FAKE_STATE/app.out" || { cat "$FAKE_STAT
 checked=$("$UPDATE" check --json)
 grep -q '"update_available":true' <<<"$checked"
 
+if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aurora/Update1 org.aurora.Update1 ApplyRuntime bs true app/org.example.App/x86_64/stable >"$FAKE_STATE/runtime.out" 2>&1; then
+    echo "an app ref was accepted by the runtime update API" >&2
+    exit 1
+fi
+grep -q "expected a runtime ref" "$FAKE_STATE/runtime.out"
 downloaded=$("$UPDATE" download --timeout 20 --json)
 grep -q '"phase":"staged"' <<<"$downloaded"
 grep -q '"staged":"v2"' <<<"$downloaded"
@@ -508,6 +518,7 @@ for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02;
 
 checked=$("$UPDATE" check --json)
 grep -q '"flatpak_updates":3001' <<<"$checked"
+grep -q '"flatpak_runtime_updates":1' <<<"$checked"
 grep -q '"flatpak_check_failed":false' <<<"$checked"
 
 touch "$FAKE_FLATPAK_LOG.fail-user"
@@ -520,7 +531,7 @@ grep -q '"flatpak_message":"user: error: user remote unavailable"' <<<"$checked"
 apps=$("$UPDATE" apps --timeout 20 --json)
 grep -q '"phase":"idle"' <<<"$apps"
 grep -q '"flatpak_check_failed":false' <<<"$apps"
-grep -q '"message":"Applications updated"' <<<"$apps"
+grep -q '"apps_message":"Applications updated"' <<<"$apps"
 grep -q -- "--user update -y --noninteractive" "$FAKE_FLATPAK_LOG"
 if [[ "$(id -u)" == 0 ]]; then
     grep -q '"flatpak_updates":0' <<<"$apps"
@@ -557,14 +568,14 @@ for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02;
 "$UPDATE" apps --timeout 20 >"$APPS_STATE/cancel-apps.out" 2>&1 &
 apps_pid=$!
 for _ in $(seq 1 100); do
-    "$UPDATE" status --json 2>/dev/null | grep -q '"phase":"applying"' && break
+    "$UPDATE" status --json 2>/dev/null | grep -q '"apps_phase":"applying"' && break
     sleep 0.02
 done
 "$UPDATE" cancel >/dev/null
 wait "$apps_pid" || true
 status=$("$UPDATE" status --json)
 grep -q '"phase":"idle"' <<<"$status"
-grep -q '"message":"Application update cancelled"' <<<"$status"
+grep -q '"apps_message":"Application update cancelled"' <<<"$status"
 SCRIPT
 APPS_DIR="$TMP/flatpak" APPS_STATE="$TMP/apps-state" \
     UPDATED="$UPDATED" UPDATE="$UPDATE" \
@@ -653,10 +664,10 @@ FAKE
         as_nobody ApplyApps >/dev/null
         for _ in $(seq 1 100); do
             applied=$(as_nobody GetStatus)
-            grep -q '"phase":"applying"' <<<"$applied" || break
+            grep -q '"apps_phase":"applying"' <<<"$applied" || break
             sleep 0.02
         done
-        grep -q '"message":"Applications updated"' <<<"$applied"
+        grep -q '"apps_message":"Applications updated"' <<<"$applied"
         grep -q '"flatpak_updates":0' <<<"$applied"
         [[ -f "$TMP/multi/user/updated" ]]
         root_status=$("$UPDATE" status --json)

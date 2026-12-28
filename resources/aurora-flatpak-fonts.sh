@@ -7,11 +7,8 @@
 # extension for the system installation, which is the one every user's apps
 # resolve against.
 #
-# Idempotent: the exported commit is content-addressed, so re-running only
-# updates the repo, and `flatpak install` is a no-op when the ref is already
-# there. Safe to run when Flatpak is absent or when no platform runtime is
-# installed yet — it does nothing and exits 0, because a machine that has not
-# installed any Flatpak app does not need the extension.
+# An export creates a new commit even for identical files. Compare the
+# payload before exporting and reconcile the installed commit separately.
 set -eu
 
 TREE="${AURORA_FONT_TREE:-/usr/share/aurora/flatpak-fonts}"
@@ -32,8 +29,8 @@ if ! command -v flatpak >/dev/null 2>&1; then
     exit 0
 fi
 
-# Only bother when a platform runtime that declares the font extension point is
-# present. `flatpak list` prints runtimes as well as apps.
+# Keep the packaged extension up to date on machines using the platform.
+# Applications can also read the system fonts through /run/host/fonts.
 installed_refs="$(flatpak list --system --runtime --columns=ref)"
 if ! printf '%s\n' "$installed_refs" | grep -q '^org\.freedesktop\.Platform/'; then
     log "no org.freedesktop.Platform runtime installed yet; skipping"
@@ -41,21 +38,56 @@ if ! printf '%s\n' "$installed_refs" | grep -q '^org\.freedesktop\.Platform/'; t
 fi
 
 mkdir -p "$REPO"
-# Runtime exports default to usr/ even though Aurora ships a files/ tree.
-if ! flatpak build-export --files=files "$REPO" "$TREE" "$BRANCH" >/dev/null; then
-    log "could not export the extension tree"
-    exit 1
+arch=$(uname -m)
+ref="runtime/$EXT_ID/$arch/$BRANCH"
+installed=
+if printf '%s\n' "$installed_refs" | grep -Fxq "$EXT_ID/$arch/$BRANCH"; then
+    # Never update a third party remote as root just because its ID matches.
+    origin=$(flatpak info --system --show-origin "$ref")
+    if ! flatpak remotes --system --columns=name,url | awk -F '\t' -v name="$origin" -v url="file://$REPO" '
+        $1 == name && ($2 == url || $2 == url "/") { found = 1 } END { exit !found }'; then
+        log "not managed by the local font repository; leaving $ref alone"
+        exit 0
+    fi
+    installed=$(flatpak info --system --show-commit "$ref")
 fi
 
-if printf '%s\n' "$installed_refs" | awk -F / -v id="$EXT_ID" -v branch="$BRANCH" \
-    '$1 == id && $3 == branch { found = 1 } END { exit !found }'; then
-    log "extension already installed"
+head_file="$REPO/refs/heads/$ref"
+head_commit=
+payload=
+if [ -s "$head_file" ]; then
+    head_commit=$(cat "$head_file")
+    if [ "$installed" = "$head_commit" ]; then
+        payload=$(flatpak info --system --show-location "$ref")
+    else
+        # Existing machines may have a newer local commit than their install.
+        # Compare against the export first so a failed update is retryable.
+        scratch=$(mktemp -d)
+        trap 'rm -rf -- "$scratch"' EXIT
+        ostree --repo="$REPO" checkout --user-mode "$head_commit" "$scratch/export"
+        payload="$scratch/export"
+    fi
+fi
+
+# Flatpak adds .ref at deploy time and normalizes file permissions on export.
+# Compare file names and bytes, including metadata and fontconfig, not mtimes.
+if [ -z "$payload" ] || ! cmp -s "$TREE/metadata" "$payload/metadata" ||
+    ! diff -qr --exclude=.ref "$TREE/files" "$payload/files" >/dev/null; then
+    flatpak build-export --files=files "$REPO" "$TREE" "$BRANCH" >/dev/null
+    head_commit=$(cat "$head_file")
+fi
+if [ -z "$installed" ]; then
+    flatpak install --system --noninteractive "$REPO" "$EXT_ID//$BRANCH" >/dev/null
+elif [ "$installed" != "$head_commit" ]; then
+    flatpak update --system --runtime --no-deps --no-related --noninteractive -y -- "$ref"
+else
+    log "font payload unchanged"
     exit 0
 fi
 
-if flatpak install --system --noninteractive "$REPO" "$EXT_ID//$BRANCH" >/dev/null; then
-    log "installed $EXT_ID//$BRANCH"
-else
-    log "flatpak refused to install $EXT_ID//$BRANCH"
+# A masked ref can leave the old commit installed even with a successful exit.
+if [ "$(flatpak info --system --show-commit "$ref")" != "$head_commit" ]; then
+    log "the local font commit was not installed"
     exit 1
 fi
+log "synchronized $ref"

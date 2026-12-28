@@ -15,6 +15,12 @@ pub(super) struct Target {
     pub reference: String,
 }
 
+impl Target {
+    pub fn runtime(&self) -> bool {
+        self.reference.starts_with("runtime/")
+    }
+}
+
 impl From<&InstalledApp> for Target {
     fn from(app: &InstalledApp) -> Self {
         Self {
@@ -26,19 +32,55 @@ impl From<&InstalledApp> for Target {
 
 struct Snapshot {
     installed: Vec<InstalledApp>,
+    runtimes: Vec<InstalledApp>,
     updates: Vec<Target>,
     errors: Vec<(Scope, String, String)>,
 }
 
 fn snapshot(online: bool) -> Snapshot {
     let installed = store::installed_scopes();
+    let mut runtimes = Vec::new();
     let mut updates = Vec::new();
     let mut errors = Vec::new();
     for scope in [Scope::User, Scope::System] {
+        // Query runtime-only origins too, without putting components in Installed.
+        let output = Command::new("flatpak")
+            .args([scope.flag(), "list", "--runtime", "--columns=ref,origin"])
+            .env("LC_ALL", "C")
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let Some((raw, origin)) = line.split_once('\t') else {
+                        continue;
+                    };
+                    let raw = raw.strip_prefix("runtime/").unwrap_or(raw);
+                    let Some(reference) = store::runtime_ref(&format!("runtime/{raw}")) else {
+                        continue;
+                    };
+                    let id = raw.split('/').next().unwrap().to_owned();
+                    runtimes.push(InstalledApp {
+                        name: id.clone(),
+                        id,
+                        scope,
+                        reference,
+                        origin: origin.into(),
+                        version: String::new(),
+                    });
+                }
+            }
+            Ok(output) => errors.push((
+                scope,
+                "Flatpak".into(),
+                String::from_utf8_lossy(&output.stderr).trim().into(),
+            )),
+            Err(err) => errors.push((scope, "Flatpak".into(), err.to_string())),
+        }
         // Flatpak lists every enabled remote when no origin is named. A
         // broken remote can fail that entire listing even if no app uses it.
         let origins: BTreeSet<_> = installed
             .iter()
+            .chain(&runtimes)
             .filter(|app| app.scope == scope && !app.origin.is_empty())
             .map(|app| app.origin.as_str())
             .collect();
@@ -47,6 +89,7 @@ fn snapshot(online: bool) -> Snapshot {
                 Ok(refs) => updates.extend(
                     installed
                         .iter()
+                        .chain(&runtimes)
                         .filter(|app| {
                             app.scope == scope
                                 && app.origin == origin
@@ -60,6 +103,7 @@ fn snapshot(online: bool) -> Snapshot {
     }
     Snapshot {
         installed,
+        runtimes,
         updates,
         errors,
     }
@@ -73,7 +117,6 @@ fn updates_from(scope: Scope, origin: &str, online: bool) -> Result<BTreeSet<Str
         "flatpak",
         scope.flag(),
         "remote-ls",
-        "--app",
         "--updates",
         "--columns=ref",
     ]);
@@ -92,10 +135,9 @@ fn updates_from(scope: Scope, origin: &str, online: bool) -> Result<BTreeSet<Str
             .find(|line| !line.trim().is_empty())
             .map_or_else(|| output.status.to_string(), str::to_owned));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| store::app_ref(line.trim()))
-        .collect())
+    Ok(store::pending_refs(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 enum Event {
@@ -118,7 +160,11 @@ fn apply(target: &Target, progress: impl Fn(Option<u8>)) -> anyhow::Result<()> {
         "org.aurora.Update1",
     )?;
     let serial: u64 = proxy.call(
-        "ApplyApp",
+        if target.runtime() {
+            "ApplyRuntime"
+        } else {
+            "ApplyApp"
+        },
         &(target.scope == Scope::User, &target.reference),
     )?;
     loop {
@@ -149,6 +195,13 @@ pub(super) struct Library {
 }
 
 impl Library {
+    pub fn runtime_count(&self) -> usize {
+        self.updates
+            .iter()
+            .filter(|target| target.runtime())
+            .count()
+    }
+
     pub fn checking(&self) -> bool {
         self.check.is_some()
     }
@@ -219,12 +272,16 @@ impl Library {
                     let mut updates = snapshot.updates;
                     for target in &self.updates {
                         if !updates.contains(target)
-                            && snapshot.installed.iter().any(|app| {
-                                Target::from(app) == *target
-                                    && snapshot.errors.iter().any(|(scope, origin, _)| {
-                                        *scope == app.scope && *origin == app.origin
-                                    })
-                            })
+                            && snapshot
+                                .installed
+                                .iter()
+                                .chain(&snapshot.runtimes)
+                                .any(|app| {
+                                    Target::from(app) == *target
+                                        && snapshot.errors.iter().any(|(scope, origin, _)| {
+                                            *scope == app.scope && *origin == app.origin
+                                        })
+                                })
                         {
                             updates.push(target.clone());
                         }

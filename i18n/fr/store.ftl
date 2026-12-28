@@ -112,3 +112,5 @@ could-not-open-log = Impossible d’ouvrir le journal : { $arg0 }
 no-search-results-title = Aucune application trouvée
 no-search-body = Essayez un autre mot-clé ou parcourez les catégories. Les applications tierces doivent provenir d’un dépôt Flatpak configuré.
 browse-categories = Parcourir les catégories
+runtime-group = Environnements et extensions
+flatpak-breakdown = Applications : { $arg0 } · Environnements et extensions : { $arg1 }

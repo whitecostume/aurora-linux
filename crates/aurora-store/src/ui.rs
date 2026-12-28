@@ -150,6 +150,7 @@ pub(super) struct State {
     bootstrapped: bool,
     update_hook: bool,
     opened_updates: bool,
+    pub(super) output_scale: f32,
     glyphs: HashMap<(&'static str, bool), Option<image::RgbaImage>>,
 }
 
@@ -160,7 +161,15 @@ impl State {
 
     pub(super) fn from_args() -> Self {
         let mut args = env::args().skip(1);
-        if args.next().as_deref() == Some("--remove-ref") {
+        let first = args.next();
+        if first.as_deref() == Some("--updates") {
+            return Self {
+                page: Page::Updates,
+                opened_updates: true,
+                ..Self::default()
+            };
+        }
+        if first.as_deref() == Some("--remove-ref") {
             return Self {
                 page: Page::Installed,
                 requested_remove: args.next(),
@@ -681,7 +690,14 @@ impl App {
             ),
             Page::Updates => (
                 text::t(Key::AppUpdates),
-                if self.library.updates.is_empty() {
+                if self.library.runtime_count() > 0 {
+                    let components = self.library.runtime_count();
+                    text::two(
+                        Key::FlatpakBreakdown,
+                        self.library.updates.len() - components,
+                        components,
+                    )
+                } else if self.library.updates.is_empty() {
                     text::t(Key::UpdatesEmptyBody).to_string()
                 } else {
                     text::one(Key::UpdateCount, self.library.updates.len())
@@ -1395,6 +1411,14 @@ impl App {
     ) -> f32 {
         let mut y = body.y;
         let mut entries = self.installed_entries(updates);
+        let query = self.search.text().trim().to_lowercase();
+        let components: Vec<_> = self
+            .library
+            .updates
+            .iter()
+            .filter(|t| updates && t.runtime() && t.reference.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
         let active = self.library.updating() || !self.jobs.is_empty() || !self.queued.is_empty();
         let checking = self.library.checking();
         if updates {
@@ -1436,6 +1460,16 @@ impl App {
                         Some(text::two(Key::UpdateFailed, entry.name(), failure))
                     })
                 });
+            let message = message.or_else(|| {
+                components.iter().find_map(|target| {
+                    let reason = self.library.failures.get(target)?;
+                    Some(text::two(
+                        Key::UpdateFailed,
+                        target.reference.split('/').nth(1)?,
+                        reason,
+                    ))
+                })
+            });
             if let Some(message) = message {
                 self.notice(canvas, rect(body.x, y, body.width, 40.0), &message, true);
                 y += 52.0;
@@ -1471,7 +1505,7 @@ impl App {
             self.library.active.len(),
             self.library.failures.len()
         ));
-        if entries.is_empty() {
+        if entries.is_empty() && components.is_empty() {
             let (title, note, glyph, button) = if !self.library.loaded || checking {
                 (
                     Key::CatalogueLoading,
@@ -1662,7 +1696,152 @@ impl App {
             self.ring(canvas, hit, &detail);
             self.add_control(hit, detail);
         }
-        y + list_height(count, self.px(ROW_HEIGHT))
+        if count > 0 {
+            y += list_height(count, self.px(ROW_HEIGHT));
+        }
+        if !components.is_empty() {
+            if count > 0 {
+                y += 2.0 * LIST_GAP;
+            }
+            dump.push(format!("runtime_rows={}", components.len()));
+            y += self.runtime_group(
+                canvas,
+                rect(body.x, y, body.width, body.height),
+                &components,
+                !active && !checking,
+            );
+        }
+        y
+    }
+
+    // store-v2.html .runtime-title, .runtime-row and .row-controls. Components
+    // are not launchable apps. Only the explicit transaction button is a hit.
+    fn runtime_group(
+        &mut self,
+        canvas: &mut GpuPainter,
+        area: Rect,
+        targets: &[Target],
+        enabled: bool,
+    ) -> f32 {
+        use aurora_ui::flex::{Element, LayoutAlignItems, layout_at_scale};
+        let mut group = Element::column()
+            .w_full()
+            .gap(LIST_GAP)
+            .child(Element::box_().name("heading").h(self.px(20.0)).w_full());
+        let mut rows = Vec::new();
+        for (i, target) in targets.iter().enumerate() {
+            let running = self.library.active.get(target).copied();
+            let key = if running.is_some() {
+                Key::Updating
+            } else if self.library.failures.contains_key(target) {
+                Key::Retry
+            } else {
+                Key::Update
+            };
+            let label = text::t(key);
+            let row = Element::row()
+                .name(format!("row{i}"))
+                .w_full()
+                .h(self.px(ROW_HEIGHT))
+                .align_items(LayoutAlignItems::CENTER)
+                .padding(0.0, 13.0, 0.0, 17.0)
+                .gap(12.0)
+                .child(
+                    Element::column()
+                        .flex_1()
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            Element::box_()
+                                .name(format!("name{i}"))
+                                .w_full()
+                                .h(self.px(18.0)),
+                        )
+                        .child(
+                            Element::box_()
+                                .name(format!("scope{i}"))
+                                .w_full()
+                                .h(self.px(16.0)),
+                        ),
+                )
+                .maybe_child(running.map(|_| {
+                    Element::box_()
+                        .name(format!("progress{i}"))
+                        .size(120.0, self.px(ROW_HEIGHT))
+                }))
+                .child(
+                    Element::box_()
+                        .name(format!("update{i}"))
+                        .flex_shrink(0.0)
+                        .size(self.button_width(&label), self.px(BUTTON_HEIGHT)),
+                );
+            group = group.child(row);
+            rows.push((target, label, running));
+        }
+        let layout = layout_at_scale(
+            group,
+            area.width as i32,
+            0,
+            Some(&self.text),
+            &mut canvas.ids,
+            self.ui.output_scale.max(1.0),
+        );
+        let at = |name: &str| {
+            let r = layout.rect(name).expect("runtime group control");
+            rect(
+                area.x + r.left as f32,
+                area.y + r.top as f32,
+                r.width() as f32,
+                r.height() as f32,
+            )
+        };
+        self.store_line(
+            canvas,
+            &text::t(Key::RuntimeGroup),
+            at("heading"),
+            self.store_style(13.0, 20.0, WEIGHT_TITLE),
+            col(self.theme.text),
+        );
+        for (i, (target, label, running)) in rows.into_iter().enumerate() {
+            let r = at(&format!("row{i}"));
+            let btn = at(&format!("update{i}"));
+            let action = enabled.then(|| Control::Update(target.clone()));
+            if r.bottom() <= self.ui.top || r.y >= self.height as f32 {
+                if let Some(action) = action {
+                    self.add_control(btn, action);
+                }
+                continue;
+            }
+            box_at(
+                canvas,
+                r,
+                10.0,
+                panel_fill(self.theme, false),
+                Some(palette_line(self.theme, false)),
+            );
+            let mut parts = target.reference.split('/');
+            let name = parts.nth(1).unwrap_or_default();
+            let branch = parts.nth(1).unwrap_or_default();
+            self.store_line(
+                canvas,
+                name,
+                at(&format!("name{i}")),
+                self.store_style(13.0, 18.0, WEIGHT_TITLE),
+                col(self.theme.text),
+            );
+            self.store_line(
+                canvas,
+                &format!("{branch} · {}", scope_name(target.scope)),
+                at(&format!("scope{i}")),
+                self.store_style(11.0, 16.0, WEIGHT_BODY),
+                col(self.theme.text_2),
+            );
+            if let Some(value) = running {
+                self.progress(canvas, at(&format!("progress{i}")), value);
+            }
+            self.store_button(canvas, btn, &label, action, false);
+        }
+        layout.content_size.1 as f32
     }
 
     fn queue_counts(&self) -> (usize, usize) {

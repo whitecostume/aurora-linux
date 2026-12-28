@@ -7,7 +7,7 @@ Documentation=file:///usr/share/doc/aurora/README.md
 #
 # It runs once per boot but is idempotent, because a user may install their
 # first Flatpak app long after the system booted. It also must run before
-# `aurora-updated` prunes the repository on an update.
+# the updater queries the local repository for pending refs.
 After=local-fs.target
 Before=aurora-updated.service
 ConditionPathExists=/usr/share/aurora/flatpak-fonts/metadata

@@ -449,19 +449,21 @@ pub(crate) fn build_overview(
         .child(emblem)
         .child(hero_meta);
 
-    // ---- 2. Unified System & App Updates Card (.about-card) ----------------
+    // ---- 2. System image updates (.about-card) ----------------
     let info = data.update;
     let phase = info.phase.as_str();
     let is_downloading = phase == "downloading";
-    let is_checking = phase == "checking";
-    let is_staged = info.staged.is_some() || phase == "staged";
-    let is_available = info.update_available && !is_downloading && !is_staged;
-    let is_error = (!info.error.is_empty() || phase == "failed")
-        && !is_available
-        && !is_staged
-        && !is_downloading;
-
+    let is_checking = matches!(phase, "checking" | "rebooting");
+    let is_staged = phase == "staged";
+    let is_error = !info.error.is_empty() || matches!(phase, "unknown" | "failed");
+    let is_available = info.update_available && phase == "idle" && !is_error;
     let (headline, detail) = info.headline();
+    let current = tr::one(tr::Key::CurrentImageIs, info.display_version());
+    let detail = if (is_downloading || is_staged) && !detail.is_empty() && !is_error {
+        format!("{current} · {detail}")
+    } else {
+        current
+    };
     let (dot_color, badge_text, badge_bg, badge_fg) = if is_downloading {
         (
             theme.info,
@@ -475,6 +477,18 @@ pub(crate) fn build_overview(
             tr::t(tr::Key::AboutStatusStaged),
             badge_tone(theme.warning, 32),
             theme.warning,
+        )
+    } else if is_checking || (info.unchecked && !is_available && !is_error) {
+        let label = match phase {
+            "checking" => tr::Key::Checking,
+            "rebooting" => tr::Key::Rebooting,
+            _ => tr::Key::AboutUnchecked,
+        };
+        (
+            theme.info,
+            tr::t(label),
+            badge_tone(theme.info, 32),
+            theme.info,
         )
     } else if is_available {
         (
@@ -597,52 +611,104 @@ pub(crate) fn build_overview(
             )
     });
 
-    let flatpak_count = info.flatpak_updates;
-    let (flatpak_desc, flatpak_badge_text, flatpak_bg, flatpak_fg) = if flatpak_count > 0 {
+    // #aboutAppUpdatesCard uses the same .card-h and .about-update-main
+    // as the image card. Only application state can affect its controls.
+    let apps = &info.apps;
+    let busy = apps.checking || apps.applying;
+    let partial = apps.failed && apps.total > 0 && !busy;
+    let (summary, label, tone) = if apps.checking {
         (
-            tr::one(tr::Key::AboutFlatpakCount, flatpak_count),
-            tr::one(tr::Key::AboutFlatpakBadge, flatpak_count),
-            badge_tone(theme.info, 32),
+            tr::t(tr::Key::AppsChecking),
+            tr::t(tr::Key::Checking),
+            theme.info,
+        )
+    } else if apps.applying {
+        (
+            tr::t(tr::Key::ApplyingApps),
+            tr::t(tr::Key::AppsUpdating),
+            theme.info,
+        )
+    } else if apps.total > 0 {
+        let summary = if apps.components > 0 {
+            tr::two(
+                tr::Key::FlatpakBreakdown,
+                apps.total.saturating_sub(apps.components),
+                apps.components,
+            )
+        } else {
+            tr::one(tr::Key::AboutFlatpakCount, apps.total)
+        };
+        if partial {
+            (summary, tr::t(tr::Key::AppsPartial), theme.warning)
+        } else {
+            (
+                summary,
+                tr::one(tr::Key::FlatpakItems, apps.total),
+                theme.info,
+            )
+        }
+    } else if apps.failed {
+        (
+            tr::t(tr::Key::AppsUnavailable),
+            tr::t(tr::Key::AboutStatusError),
+            theme.danger,
+        )
+    } else if !apps.checked {
+        (
+            tr::t(tr::Key::AppsUnchecked),
+            tr::t(tr::Key::AboutUnchecked),
             theme.info,
         )
     } else {
         (
             tr::t(tr::Key::AboutFlatpakNone),
             tr::t(tr::Key::AboutStatusCurrent),
-            badge_tone(theme.accent, 32),
             theme.accent,
         )
     };
-
-    let flatpak_row = Element::row()
+    let apps_row = Element::row()
         .w_full()
-        .py(s(9.0, f))
+        .py(s(6.0, f))
         .gap(s(12.0, f))
         .align_items(LayoutAlignItems::CENTER)
+        .child(
+            Element::box_()
+                .size(s(10.0, f), s(10.0, f))
+                .radius(s(5.0, f))
+                .bg(tone),
+        )
         .child(
             Element::column()
                 .flex_1()
                 .min_w(0.0)
-                .gap(s(1.0, f))
+                .gap(s(2.0, f))
                 .child(
-                    Element::text(
-                        tr::t(tr::Key::AboutFlatpakTitle),
-                        text_style(10.5, 14.0, f).weight(WEIGHT_LABEL),
-                    )
-                    .text_color(theme.text)
-                    .single_line(),
+                    Element::text(summary, text_style(11.5, 16.0, f).weight(WEIGHT_LABEL))
+                        .text_color(theme.text)
+                        .max_lines(2),
                 )
-                .child(
-                    Element::text(flatpak_desc, text_style(8.5, 12.5, f))
+                .maybe_child(partial.then(|| {
+                    Element::text(tr::t(tr::Key::AppsCheckFailed), text_style(9.0, 14.0, f))
                         .text_color(theme.text_3)
-                        .single_line(),
-                ),
+                        .max_lines(2)
+                })),
         )
         .child(
             Element::row()
                 .gap(s(7.0, f))
                 .align_items(LayoutAlignItems::CENTER)
-                .child(pill_badge(flatpak_badge_text, flatpak_bg, flatpak_fg, f))
+                .child(action_button(
+                    "about.apps_check",
+                    if busy {
+                        label.clone()
+                    } else {
+                        tr::t(tr::Key::CheckUpdates)
+                    },
+                    false,
+                    busy,
+                    theme,
+                    f,
+                ))
                 .child(action_button(
                     "about.flatpak_store",
                     tr::t(tr::Key::AboutOpenStore),
@@ -762,37 +828,50 @@ pub(crate) fn build_overview(
             )
     });
 
-    let updates_card = Element::column()
-        .name("about.updates")
-        .w_full()
-        .padding(s(16.0, f), s(18.0, f), s(16.0, f), s(18.0, f))
-        .radius(14.0)
-        .bg(theme.card())
-        .border(subtle_hairline(theme), 1.0)
-        .gap(s(4.0, f))
-        .child(
-            Element::row()
-                .w_full()
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::SPACE_BETWEEN)
-                .padding(0.0, 0.0, s(4.0, f), 0.0)
-                .child(
-                    Element::text(
-                        tr::t(tr::Key::AboutUpdatesCard),
-                        text_style(11.5, 16.0, f).weight(WEIGHT_TITLE),
+    let update_card = |name, title, badge| {
+        Element::column()
+            .name(name)
+            .w_full()
+            .padding(s(16.0, f), s(18.0, f), s(16.0, f), s(18.0, f))
+            .radius(14.0)
+            .bg(theme.card())
+            .border(subtle_hairline(theme), 1.0)
+            .gap(s(4.0, f))
+            .child(
+                Element::row()
+                    .w_full()
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::SPACE_BETWEEN)
+                    .padding(0.0, 0.0, s(4.0, f), 0.0)
+                    .child(
+                        Element::text(tr::t(title), text_style(11.5, 16.0, f).weight(WEIGHT_TITLE))
+                            .text_color(theme.text)
+                            .single_line(),
                     )
-                    .text_color(theme.text)
-                    .single_line(),
-                )
-                .child(pill_badge(badge_text, badge_bg, badge_fg, f)),
-        )
-        .child(update_main)
-        .maybe_child(progress_el)
-        .child(divider(theme))
-        .child(flatpak_row)
-        .child(divider(theme))
-        .child(adv_toggle)
-        .maybe_child(adv_panel);
+                    .child(badge),
+            )
+    };
+    let apps_card = update_card(
+        "about.apps",
+        tr::Key::AboutFlatpakTitle,
+        pill_badge(
+            label,
+            badge_tone(tone, if tone == theme.danger { 28 } else { 32 }),
+            tone,
+            f,
+        ),
+    )
+    .child(apps_row);
+    let updates_card = update_card(
+        "about.updates",
+        tr::Key::AboutUpdatesCard,
+        pill_badge(badge_text, badge_bg, badge_fg, f),
+    )
+    .child(update_main)
+    .maybe_child(progress_el)
+    .child(divider(theme))
+    .child(adv_toggle)
+    .maybe_child(adv_panel);
 
     // ---- 3. Hardware & Storage Card (.about-card) --------------------------
     let copy_label = if data.copied {
@@ -979,6 +1058,7 @@ pub(crate) fn build_overview(
         .gap(s(14.0, f))
         .child(hero_card)
         .child(updates_card)
+        .child(apps_card)
         .child(hardware_card)
         .child(legal_card);
 
@@ -1012,8 +1092,11 @@ pub(crate) fn build_overview(
     } else if is_available {
         bind("about.update_download", Action::UpdateDownload);
         bind("about.update_check", Action::UpdateCheck);
-    } else if !is_downloading {
+    } else if !is_downloading && !is_checking {
         bind("about.update_check", Action::UpdateCheck);
+    }
+    if !busy {
+        bind("about.apps_check", Action::AboutCheckApps);
     }
     bind("about.flatpak_store", Action::AboutOpenStore);
     bind("about.advanced_toggle", Action::AboutToggleAdvanced);
@@ -1329,7 +1412,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_about_layout_renders_all_four_cards_and_controls() {
+    fn unified_about_layout_renders_all_five_cards_and_controls() {
         let _lock = crate::tests::LANGUAGE_LOCK.lock().unwrap();
         aurora_common::i18n::set_language(aurora_common::i18n::Language::ZhCn);
         let settings = aurora_common::settings::Settings::default();
@@ -1384,6 +1467,8 @@ mod tests {
             "about.hero",
             "about.emblem",
             "about.updates",
+            "about.apps",
+            "about.apps_check",
             "about.hardware",
             "about.legal",
             "about.copy",

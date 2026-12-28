@@ -691,32 +691,33 @@ enum UpdateRequest {
     Check,
     Download,
     Apply,
-    ApplyApps,
+    CheckApps,
     Rollback,
 }
 
 impl UpdateRequest {
     fn command(self, session_bus: bool, user_manager: bool) -> Command {
-        let mut command = if user_manager && !session_bus && !matches!(self, Self::Check) {
-            // The system shell unit is outside the logind user session.
-            // Run the D-Bus client in the desktop user's manager so polkit
-            // can resolve its active session and reach the password agent.
-            let mut command = Command::new("systemd-run");
-            command.args([
-                "--user",
-                "--quiet",
-                "--pipe",
-                "--wait",
-                "--collect",
-                "--property=NoNewPrivileges=yes",
-                "--property=PartOf=aurora-session.target",
-                "--",
-                "/usr/bin/dbus-send",
-            ]);
-            command
-        } else {
-            Command::new("dbus-send")
-        };
+        let mut command =
+            if user_manager && !session_bus && !matches!(self, Self::Check | Self::CheckApps) {
+                // The system shell unit is outside the logind user session.
+                // Run the D-Bus client in the desktop user's manager so polkit
+                // can resolve its active session and reach the password agent.
+                let mut command = Command::new("systemd-run");
+                command.args([
+                    "--user",
+                    "--quiet",
+                    "--pipe",
+                    "--wait",
+                    "--collect",
+                    "--property=NoNewPrivileges=yes",
+                    "--property=PartOf=aurora-session.target",
+                    "--",
+                    "/usr/bin/dbus-send",
+                ]);
+                command
+            } else {
+                Command::new("dbus-send")
+            };
         command.args([
             if session_bus { "--session" } else { "--system" },
             "--print-reply",
@@ -724,10 +725,10 @@ impl UpdateRequest {
             "--dest=org.aurora.Update1",
             "/org/aurora/Update1",
             match self {
-                Self::Check => "org.aurora.Update1.Check",
+                Self::Check => "org.aurora.Update1.CheckSystem",
                 Self::Download => "org.aurora.Update1.Download",
                 Self::Apply => "org.aurora.Update1.Apply",
-                Self::ApplyApps => "org.aurora.Update1.ApplyApps",
+                Self::CheckApps => "org.aurora.Update1.CheckApps",
                 Self::Rollback => "org.aurora.Update1.Rollback",
             },
         ]);
@@ -738,6 +739,16 @@ impl UpdateRequest {
     }
 }
 
+#[derive(Default, PartialEq)]
+struct AppUpdates {
+    total: u32,
+    components: u32,
+    checked: bool,
+    failed: bool,
+    checking: bool,
+    applying: bool,
+}
+
 /// What the Updates tab shows. It comes from `org.aurora.Update1`; when the
 /// service is missing (a development session without a system bus) the tab
 /// still renders and explains why.
@@ -746,8 +757,8 @@ struct UpdateInfo {
     current: Option<String>,
     staged: Option<String>,
     update_available: bool,
-    flatpak_updates: u32,
-    flatpak_check_failed: bool,
+    apps: AppUpdates,
+    unchecked: bool,
     progress: f64,
     download_bytes_per_second: Option<u64>,
     download_stage: Option<String>,
@@ -859,8 +870,8 @@ impl UpdateInfo {
             current: about_view::release_version(None),
             staged: None,
             update_available: false,
-            flatpak_updates: 0,
-            flatpak_check_failed: false,
+            apps: AppUpdates::default(),
+            unchecked: false,
             progress: 0.0,
             download_bytes_per_second: None,
             download_stage: None,
@@ -871,65 +882,34 @@ impl UpdateInfo {
         }
     }
 
+    // A slow reply must never replace a fresher result from the other card.
+    fn replace_system(&mut self, mut fresh: Self) {
+        std::mem::swap(&mut self.apps, &mut fresh.apps);
+        *self = fresh;
+    }
+
     fn headline(&self) -> (String, String) {
-        if self.phase == "unknown" {
-            return (tr::t(tr::Key::UpdateServiceUnreachable), String::new());
-        }
-        if !self.error.is_empty() {
-            return (tr::t(tr::Key::UpdateFailed), self.error.clone());
-        }
-        let (headline, detail) = match self.phase.as_str() {
-            "idle" if self.update_available => (
-                tr::t(tr::Key::UpdateAvailable).to_string(),
-                if self.message == "Update available" {
-                    String::new()
-                } else {
-                    let reference = self
-                        .message
-                        .strip_prefix("Update available for: ")
-                        .or_else(|| self.message.strip_prefix("Update available: "))
-                        .unwrap_or(&self.message);
-                    reference
-                        .strip_prefix("docker://")
-                        .unwrap_or(reference)
-                        .to_owned()
-                },
-            ),
-            "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
-            "downloading" => self.download_headline(),
-            "applying" => (
-                tr::t(tr::Key::ApplyingApps).to_string(),
-                self.message.clone(),
-            ),
-            "staged" => (
-                tr::t(tr::Key::UpdateStagedTitle),
-                tr::t(tr::Key::UpdateStagedNote),
-            ),
-            "rebooting" => (tr::t(tr::Key::Rebooting).to_string(), self.message.clone()),
-            "failed" => (
-                tr::t(tr::Key::UpdateFailed).to_string(),
-                self.message.clone(),
-            ),
-            _ if self.flatpak_updates > 0 => (
-                tr::one(tr::Key::AppsUpdatable, self.flatpak_updates),
-                tr::t(tr::Key::ImageUpToDate).to_string(),
-            ),
-            _ => (
-                tr::t(tr::Key::SystemUpToDate).to_string(),
-                tr::one(tr::Key::CurrentImageIs, self.display_version()),
-            ),
+        let current = tr::one(tr::Key::CurrentImageIs, self.display_version());
+        let title = match self.phase.as_str() {
+            "unknown" => tr::Key::UpdateServiceUnreachable,
+            _ if !self.error.is_empty() => {
+                return (tr::t(tr::Key::UpdateFailed), self.error.clone());
+            }
+            "checking" => tr::Key::SystemChecking,
+            "downloading" => return self.download_headline(),
+            "staged" => {
+                return (
+                    tr::t(tr::Key::UpdateStagedTitle),
+                    tr::t(tr::Key::UpdateStagedNote),
+                );
+            }
+            "rebooting" => tr::Key::Rebooting,
+            "failed" => tr::Key::UpdateFailed,
+            _ if self.update_available => tr::Key::UpdateAvailable,
+            _ if self.unchecked => tr::Key::SystemUnchecked,
+            _ => tr::Key::SystemUpToDate,
         };
-        let detail =
-            if self.flatpak_check_failed && matches!(self.phase.as_str(), "idle" | "failed") {
-                [detail.as_str(), &tr::t(tr::Key::AppsCheckFailed)]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            } else {
-                detail
-            };
-        (headline, detail)
+        (tr::t(title), current)
     }
 
     /// Read the current status. `dbus-send` keeps the settings app free of a
@@ -1041,21 +1021,33 @@ impl UpdateInfo {
                 .get("update_available")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false),
-            flatpak_updates: value
-                .get("flatpak_updates")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0) as u32,
-            flatpak_check_failed: value
-                .get("flatpak_check_failed")
-                .and_then(|value| value.as_bool())
-                .unwrap_or_else(|| {
-                    value
-                        .get("flatpak_message")
-                        .and_then(|message| message.as_str())
-                        .is_some_and(|message| {
-                            message.starts_with("system: ") || message.starts_with("user: ")
-                        })
-                }),
+            unchecked: value
+                .get("last_checked")
+                .is_some_and(serde_json::Value::is_null),
+            apps: AppUpdates {
+                checked: value["flatpak_checked"].as_bool().unwrap_or(false),
+                applying: value["apps_phase"] == "applying",
+                checking: false,
+                components: value
+                    .get("flatpak_runtime_updates")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or_default() as u32,
+                total: value
+                    .get("flatpak_updates")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0) as u32,
+                failed: value
+                    .get("flatpak_check_failed")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or_else(|| {
+                        value
+                            .get("flatpak_message")
+                            .and_then(|message| message.as_str())
+                            .is_some_and(|message| {
+                                message.starts_with("system: ") || message.starts_with("user: ")
+                            })
+                    }),
+            },
             progress: value
                 .get("progress")
                 .and_then(|value| value.as_f64())
@@ -1252,6 +1244,7 @@ enum Action {
     /// Copy formatted hardware and OS diagnostics to the Wayland clipboard.
     AboutCopyInfo,
     /// Open Aurora Store to review pending Flatpak updates.
+    AboutCheckApps,
     AboutOpenStore,
     /// Switch the Wi-Fi radio.
     NetworkToggleRadio,
@@ -2251,6 +2244,8 @@ fn main() -> Result<()> {
         update: UpdateInfo::load(),
         update_request: None,
         last_update_poll: Instant::now(),
+        last_apps_poll: Instant::now(),
+        flatpak_refresh: None,
         network: NetworkPage::load(),
         accounts: accounts::Accounts::default(),
         bluetooth: BluetoothPage::load(),
@@ -2458,6 +2453,8 @@ struct App {
     /// Rate limit for refreshing the Updates tab while a service operation
     /// (download or Flatpak apply) is running.
     last_update_poll: Instant,
+    last_apps_poll: Instant,
+    flatpak_refresh: Option<JoinHandle<UpdateInfo>>,
     network: NetworkPage,
     accounts: accounts::Accounts,
     bluetooth: BluetoothPage,
@@ -5551,7 +5548,7 @@ impl App {
                     width: install_width,
                     height: widgets::BUTTON_H,
                 };
-                let install_ready = update.phase == "staged" || update.flatpak_updates > 0;
+                let install_ready = update.phase == "staged";
                 page.primary_button(
                     &mut canvas,
                     &mut self.text,
@@ -6105,6 +6102,15 @@ impl App {
         layout::to_page(x - f64::from(origin_x), y - f64::from(origin_y), zoom)
     }
 
+    // GetStatus only reads the caller's snapshot. Never start a network check
+    // on focus, or let a slow D-Bus call block pointer and keyboard events.
+    fn refresh_flatpak_counts(&mut self) {
+        if self.flatpak_refresh.is_none() {
+            self.flatpak_refresh = Some(std::thread::spawn(UpdateInfo::request_status));
+            self.last_apps_poll = Instant::now();
+        }
+    }
+
     fn start_update_request(&mut self, request: UpdateRequest, keyboard: bool) {
         if self.update_request.is_some() {
             return;
@@ -6125,9 +6131,11 @@ impl App {
         else {
             return false;
         };
-        self.update = worker
-            .join()
-            .unwrap_or_else(|_| UpdateInfo::request_status());
+        self.update.replace_system(
+            worker
+                .join()
+                .unwrap_or_else(|_| UpdateInfo::request_status()),
+        );
         self.last_update_poll = Instant::now();
         if keyboard && self.tab == Tab::Updates && reflow::enabled(self.settings.text_size) {
             let focus = match request {
@@ -6138,11 +6146,7 @@ impl App {
                     Some(Action::UpdateApply)
                 }
                 UpdateRequest::Download if self.update.phase != "idle" => Some(Action::UpdateCheck),
-                UpdateRequest::Apply | UpdateRequest::ApplyApps
-                    if self.update.phase != "staged" && self.update.flatpak_updates == 0 =>
-                {
-                    Some(Action::UpdateCheck)
-                }
+                UpdateRequest::Apply if self.update.phase != "staged" => Some(Action::UpdateCheck),
                 _ => None,
             };
             if let Some(focus) = focus {
@@ -6287,14 +6291,17 @@ impl App {
                 self.start_update_request(UpdateRequest::Download, keyboard);
             }
             Action::UpdateApply => {
-                // The same button installs a staged OS image or pending
-                // Flatpak apps; they never need the same operation.
-                let request = if self.update.phase == "staged" {
-                    UpdateRequest::Apply
-                } else {
-                    UpdateRequest::ApplyApps
-                };
-                self.start_update_request(request, keyboard);
+                if self.update.phase == "staged" {
+                    self.start_update_request(UpdateRequest::Apply, keyboard);
+                }
+            }
+            Action::AboutCheckApps => {
+                if !self.update.apps.checking && !self.update.apps.applying {
+                    self.update.apps.checking = true;
+                    self.flatpak_refresh = Some(std::thread::spawn(|| {
+                        UpdateInfo::request(UpdateRequest::CheckApps)
+                    }));
+                }
             }
             Action::UpdateRollback => {
                 self.start_update_request(UpdateRequest::Rollback, keyboard);
@@ -6479,7 +6486,7 @@ impl App {
                 self.about_copied_until = Some(Instant::now() + Duration::from_secs(2));
             }
             Action::AboutOpenStore => {
-                let _ = Command::new("aurora-store").spawn();
+                let _ = Command::new("aurora-store").arg("--updates").spawn();
             }
             Action::SetRange(slider, step) => {
                 if slider.step(&self.settings) == step {
@@ -7007,6 +7014,9 @@ impl AuroraApp for App {
         if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
             eprintln!("settings-keyboard entered");
         }
+        if matches!(self.tab, Tab::About | Tab::Updates) {
+            self.refresh_flatpak_counts();
+        }
         if self.tab == Tab::Permissions {
             self.sandbox = load_sandbox_summary();
             self.launches = load_recent_launches();
@@ -7117,6 +7127,21 @@ impl AuroraApp for App {
                 ctx.request_redraw();
             }
         }
+        if let Some(worker) = self.flatpak_refresh.take_if(|worker| worker.is_finished()) {
+            let fresh = worker.join().unwrap_or_else(|_| UpdateInfo::empty());
+            if fresh.phase != "unknown" && fresh.error.is_empty() {
+                if self.update.apps != fresh.apps {
+                    self.update.apps = fresh.apps;
+                    ctx.request_redraw();
+                }
+            } else if self.update.apps.checking {
+                self.update.apps = AppUpdates {
+                    failed: true,
+                    ..Default::default()
+                };
+                ctx.request_redraw();
+            }
+        }
         if self.finish_update_request() {
             ctx.request_redraw();
         } else if matches!(self.tab, Tab::About | Tab::Updates)
@@ -7128,9 +7153,15 @@ impl AuroraApp for App {
                     )))
             && self.last_update_poll.elapsed() >= Duration::from_millis(500)
         {
-            self.update = UpdateInfo::request_status();
+            self.update.replace_system(UpdateInfo::request_status());
             self.last_update_poll = Instant::now();
             ctx.request_redraw();
+        }
+        if matches!(self.tab, Tab::About | Tab::Updates)
+            && (self.update.apps.total > 0 || self.update.apps.applying)
+            && self.last_apps_poll.elapsed() >= Duration::from_secs(3)
+        {
+            self.refresh_flatpak_counts();
         }
     }
 }
@@ -7228,18 +7259,17 @@ mod tests {
         let mut update = UpdateInfo::empty();
         update.phase = "idle".into();
         update.update_available = true;
-        update.flatpak_updates = 1;
-        update.flatpak_check_failed = true;
-        update.message = "Update available for: docker://ghcr.io/whitecostume/aurora:beta".into();
-        let (headline, detail) = update.headline();
-        assert_eq!(headline, tr::t(tr::Key::UpdateAvailable));
-        assert_eq!(
-            detail,
-            format!(
-                "ghcr.io/whitecostume/aurora:beta · {}",
-                tr::t(tr::Key::AppsCheckFailed)
-            )
-        );
+        let expected = update.headline();
+        update.apps.total = 1;
+        update.apps.failed = true;
+        assert_eq!(update.headline(), expected);
+        let mut system = UpdateInfo::empty();
+        system.phase = "idle".into();
+        update.replace_system(system);
+        assert_eq!(update.headline().0, tr::t(tr::Key::SystemUpToDate));
+        assert_eq!(update.apps.total, 1);
+        assert!(update.apps.failed);
+        assert!(update.headline().1.contains(&update.display_version()));
     }
 
     #[test]
