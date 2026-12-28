@@ -24,7 +24,9 @@ Restart=on-failure
 RestartMode=direct
 RestartSec=2
 # Keep a runaway IME from affecting the session; systemd restarts it.
-MemoryMax=1G
+# Recompiling rime_ice after a user preference or dictionary change peaks near
+# 1 GiB RSS on its own alongside fcitx5 and aurora-ime-panel, so leave headroom.
+MemoryMax=2G
 TasksMax=256
 
 [Install]

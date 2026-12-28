@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].source, Source::Setting);
         assert_eq!(groups[0].hits[0].title, "网络");
-        assert_eq!(groups[0].hits[0].subtitle, "连接");
+        assert_eq!(groups[0].hits[0].subtitle, "连接与输入");
         match groups[0].hits[0].target {
             Target::Setting(index) => {
                 assert_eq!(

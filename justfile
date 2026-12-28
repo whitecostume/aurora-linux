@@ -307,6 +307,9 @@ settings-accounts:
 settings-updates:
     ./scripts/test-settings-updates.sh
 
+settings-about-v2:
+    ./scripts/test-settings-about-v2.sh
+
 # Image layout: run the bootc install script against a temporary root.
 image-layout: session-startup
     ./scripts/test-image.sh

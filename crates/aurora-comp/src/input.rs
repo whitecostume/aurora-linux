@@ -2312,7 +2312,8 @@ impl App {
             },
         );
         if hit.is_none() {
-            self.observe_ime_key(keycode, key_state);
+            let mods = self.keyboard.modifier_state();
+            self.observe_ime_key(keycode, key_state, mods.ctrl || mods.alt || mods.logo);
         }
     }
 

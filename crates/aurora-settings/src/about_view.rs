@@ -12,8 +12,8 @@ use std::{
 
 use aurora_common::{settings::TextSize, theme::Theme};
 use aurora_scene::{
-    CursorHint, Fill, GradientStop, Image as SceneImage, Label as SceneLabel, Node as SceneNode,
-    Rect as SceneRect, Semantics, Stroke, TextAlign,
+    CursorHint, Fill, GradientStop, Image as SceneImage, Node as SceneNode, Rect as SceneRect,
+    Semantics,
 };
 use aurora_text::{
     InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_BODY,
@@ -224,12 +224,7 @@ fn action_button(
     el
 }
 
-fn small_button(
-    name: &str,
-    label: impl Into<String>,
-    theme: &Theme,
-    factor: f32,
-) -> Element {
+fn small_button(name: &str, label: impl Into<String>, theme: &Theme, factor: f32) -> Element {
     Element::row()
         .name(name)
         .h(s(24.0, factor))
@@ -352,7 +347,9 @@ pub(crate) fn build_overview(
             .child(
                 Element::text(
                     data.device_name,
-                    text_style(18.0, 24.0, f).weight(WEIGHT_TITLE).tracking(-0.01),
+                    text_style(18.0, 24.0, f)
+                        .weight(WEIGHT_TITLE)
+                        .tracking(-0.01),
                 )
                 .name("about.device_name")
                 .text_color(theme.text)
@@ -428,7 +425,7 @@ pub(crate) fn build_overview(
         && !is_staged
         && !is_downloading;
 
-    let (headline, detail) = info.summary();
+    let (headline, detail) = info.headline();
     let (dot_color, badge_text, badge_bg, badge_fg) = if is_downloading {
         let pct = (info.progress * 100.0).round().clamp(0.0, 100.0) as u32;
         (
@@ -821,14 +818,11 @@ pub(crate) fn build_overview(
                 .gap(s(10.0, f))
                 .align_items(LayoutAlignItems::CENTER)
                 .child(
-                    Element::text(
-                        tr::t(tr::Key::AboutStorageRow),
-                        text_style(10.0, 14.0, f),
-                    )
-                    .w(key_w)
-                    .flex_shrink(0.0)
-                    .text_color(theme.text_3)
-                    .single_line(),
+                    Element::text(tr::t(tr::Key::AboutStorageRow), text_style(10.0, 14.0, f))
+                        .w(key_w)
+                        .flex_shrink(0.0)
+                        .text_color(theme.text_3)
+                        .single_line(),
                 )
                 .child(
                     Element::text(disk_text, text_style(10.0, 14.0, f))
@@ -931,12 +925,9 @@ pub(crate) fn build_overview(
                     .single_line(),
                 )
                 .child(
-                    Element::text(
-                        tr::t(tr::Key::AboutLegalSummary),
-                        text_style(8.5, 12.5, f),
-                    )
-                    .text_color(theme.text_3)
-                    .max_lines(2),
+                    Element::text(tr::t(tr::Key::AboutLegalSummary), text_style(8.5, 12.5, f))
+                        .text_color(theme.text_3)
+                        .max_lines(2),
                 ),
         )
         .child(small_button(
@@ -1040,14 +1031,12 @@ pub(crate) fn build_licenses(
     output_scale: f32,
 ) -> AboutLayout {
     let f = text_size.factor();
-    let back_bar = Element::row()
-        .w_full()
-        .child(small_button(
-            "about.back",
-            tr::t(tr::Key::AboutBackOverview),
-            theme,
-            f,
-        ));
+    let back_bar = Element::row().w_full().child(small_button(
+        "about.back",
+        tr::t(tr::Key::AboutBackOverview),
+        theme,
+        f,
+    ));
 
     let mut list = Element::column()
         .w_full()
@@ -1138,7 +1127,7 @@ pub(crate) fn paint_rename_input(
     canvas: &mut GpuPainter,
     fonts: &TextRenderer,
     input: &mut TextInput,
-    ime: &mut TextInputSession,
+    ime: &TextInputSession,
     field: Rect,
     theme: &Theme,
     text_size: TextSize,
@@ -1194,12 +1183,11 @@ pub(crate) fn build_sub_tabs(
     active: crate::Tab,
     theme: &Theme,
     fonts: &TextRenderer,
-    x: i32,
-    y: i32,
-    max_width: i32,
+    area: Rect,
     text_size: TextSize,
     output_scale: f32,
 ) -> (SceneNode, Vec<(Rect, Action)>, i32) {
+    let (x, y, max_width) = (area.x, area.y, area.width);
     let f = text_size.factor();
     let mut bar = Element::row()
         .gap(s(2.0, f))
@@ -1232,11 +1220,7 @@ pub(crate) fn build_sub_tabs(
             .child(
                 Element::text(
                     label,
-                    text_style(10.0, 14.0, f).weight(if on {
-                        WEIGHT_LABEL
-                    } else {
-                        WEIGHT_BODY
-                    }),
+                    text_style(10.0, 14.0, f).weight(if on { WEIGHT_LABEL } else { WEIGHT_BODY }),
                 )
                 .text_color(if on { theme.text } else { theme.text_2 })
                 .single_line(),
@@ -1247,9 +1231,7 @@ pub(crate) fn build_sub_tabs(
         bar = bar.child(pill);
     }
 
-    let wrapper = Element::row()
-        .w(max_width.max(1) as f32)
-        .child(bar);
+    let wrapper = Element::row().w(max_width.max(1) as f32).child(bar);
     let mut ids = IdGen::new(790_000);
     let out = layout_at_scale(
         wrapper,
@@ -1387,8 +1369,20 @@ mod tests {
         let fonts = TextRenderer::new();
         let tabs = crate::layout::sub_tabs(crate::Tab::Permissions);
         assert_eq!(tabs.len(), 3);
-        let (_node, controls, h) =
-            build_sub_tabs(tabs, crate::Tab::Defaults, &theme, &fonts, 28, 80, 820, TextSize::Normal, 1.0);
+        let (_node, controls, h) = build_sub_tabs(
+            tabs,
+            crate::Tab::Defaults,
+            &theme,
+            &fonts,
+            Rect {
+                x: 28,
+                y: 80,
+                width: 820,
+                height: 0,
+            },
+            TextSize::Normal,
+            1.0,
+        );
         assert_eq!(controls.len(), 3);
         assert!(h >= 30);
         assert!(controls[0].0.x + controls[0].0.width <= controls[1].0.x);

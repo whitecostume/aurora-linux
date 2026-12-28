@@ -689,6 +689,11 @@ impl CompositorHandler for App {
             self.update_window_metadata(&root);
         }
         self.update_layer_metadata(surface);
+        if self.layers.iter().any(|layer| {
+            layer.namespace == "aurora-ime-panel" && layer.surface.wl_surface() == surface
+        }) {
+            self.ime_panel_responded();
+        }
         if self.timing.is_cursor_surface(surface) {
             self.note_scene_change();
         }

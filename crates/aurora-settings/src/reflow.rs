@@ -456,7 +456,7 @@ impl Paint<'_> {
                 width
             };
             let bounds = rect(x, y, item_width, self.px(layout::ITEM_H));
-            let active = current == page.tab;
+            let active = layout::nav_tab(current) == page.tab;
             if active {
                 fill(
                     &mut col.canvas,
@@ -491,26 +491,34 @@ impl Paint<'_> {
         col.extent = y + layout::NAV_PAD_Y;
     }
 
-    fn heading(&mut self, col: &mut Column, page: Tab, width: i32, x: i32) -> Rect {
-        let page = layout::PAGES
-            .iter()
-            .find(|entry| entry.tab == page)
-            .expect("settings page")
-            .info
-            .id;
+    fn heading(
+        &mut self,
+        col: &mut Column,
+        page: Tab,
+        width: i32,
+        x: i32,
+        text_size: TextSize,
+        output_scale: f32,
+    ) -> Rect {
+        let page_id = layout::page_id_for(page);
         let mut y = self.px(layout::CONTENT_PAD_Y);
+        let (title, subtitle) = if page == Tab::About {
+            (
+                tr::t(tr::Key::AboutUnifiedTitle),
+                tr::t(tr::Key::AboutUnifiedSubtitle),
+            )
+        } else if page_id == aurora_common::pages::PageId::Language {
+            (tr::page_title(page_id), tr::t(tr::Key::LanguageSubtitle))
+        } else {
+            (tr::page_title(page_id), tr::page_subtitle(page_id))
+        };
         y += self.text(
             col,
-            &tr::page_title(page),
+            &title,
             rect(x, y, width, 0),
             self.style(23.0, 34.0).weight(WEIGHT_TITLE).tracking(-0.01),
             self.theme.text,
         ) + self.px(4);
-        let subtitle = if page == aurora_common::pages::PageId::Language {
-            tr::t(tr::Key::LanguageSubtitle)
-        } else {
-            tr::page_subtitle(page)
-        };
         y += self.text(
             col,
             &subtitle,
@@ -518,6 +526,27 @@ impl Paint<'_> {
             self.style(10.0, 15.0),
             self.theme.text_3,
         ) + self.px(16);
+        let sub_tabs = layout::sub_tabs(page);
+        if !sub_tabs.is_empty() {
+            let (mut node, controls, _) = crate::about_view::build_sub_tabs(
+                sub_tabs,
+                page,
+                self.theme,
+                self.text,
+                rect(0, self.px(layout::CONTENT_PAD_Y) + 4, width, 0),
+                text_size,
+                output_scale,
+            );
+            let bar_w = controls.last().map_or(0, |(r, _)| r.x + r.width + 4);
+            let shift_x = x + (width - bar_w).max(0);
+            node.bounds.left += shift_x;
+            node.bounds.right += shift_x;
+            col.canvas.push_node(node);
+            for (mut r, act) in controls {
+                r.x += shift_x;
+                col.control(r, act);
+            }
+        }
         rect(x, y, width, 0)
     }
 
@@ -1142,9 +1171,38 @@ impl App {
         };
         let body_width = (body_w - 2 * side_pad - gutter).max(1);
         let bounds = if matches!(self.tab, Tab::Accounts | Tab::Wallpaper) {
-            rect(side_pad, paint.px(layout::CONTENT_PAD_Y), body_width, 0)
+            let top_y = paint.px(layout::CONTENT_PAD_Y);
+            let sub_tabs = layout::sub_tabs(self.tab);
+            if !sub_tabs.is_empty() {
+                let (mut node, controls, _) = crate::about_view::build_sub_tabs(
+                    sub_tabs,
+                    self.tab,
+                    theme,
+                    paint.text,
+                    rect(0, top_y + 4, body_width, 0),
+                    self.settings.text_size,
+                    self.output_scale,
+                );
+                let bar_w = controls.last().map_or(0, |(r, _)| r.x + r.width + 4);
+                let shift_x = side_pad + (body_width - bar_w).max(0);
+                node.bounds.left += shift_x;
+                node.bounds.right += shift_x;
+                body.canvas.push_node(node);
+                for (mut r, act) in controls {
+                    r.x += shift_x;
+                    body.control(r, act);
+                }
+            }
+            rect(side_pad, top_y, body_width, 0)
         } else {
-            paint.heading(&mut body, self.tab, body_width, side_pad)
+            paint.heading(
+                &mut body,
+                self.tab,
+                body_width,
+                side_pad,
+                self.settings.text_size,
+                self.output_scale,
+            )
         };
         let accounts = (self.tab == Tab::Accounts).then(|| {
             let page = crate::account_view::Page::new(
@@ -1217,15 +1275,101 @@ impl App {
             }
             layout
         });
+        let mut about_dump_rects: Vec<(String, aurora_scene::Rect)> = Vec::new();
         match self.tab {
-            Tab::About => paint.about_page(
-                &mut body,
-                bounds,
-                &self.machine,
-                self.sandbox.total,
-                width + 2 <= COMPACT_WIDTH,
-                self.about_subpage,
-            ),
+            Tab::About => match self.about_subpage {
+                crate::AboutSubpage::Overview => {
+                    let device_name = crate::about_view::resolve_device_name(
+                        self.settings.device_name.as_deref(),
+                    );
+                    let copied = self
+                        .about_copied_until
+                        .is_some_and(|until| std::time::Instant::now() < until);
+                    let data = crate::about_view::AboutData {
+                        device_name: &device_name,
+                        renaming: self.about_renaming,
+                        machine: &self.machine,
+                        display: self.outputs.first(),
+                        update: &self.update,
+                        storage: &self.about_storage,
+                        advanced_open: self.about_advanced_open,
+                        copied,
+                        compact: width + 2 <= COMPACT_WIDTH,
+                        text_size: self.settings.text_size,
+                        output_scale: self.output_scale,
+                    };
+                    let about = crate::about_view::build_overview(&data, theme, paint.text, bounds);
+                    body.canvas.push_node(about.node);
+                    if let Some(field) = about.rename_field {
+                        crate::about_view::paint_rename_input(
+                            &mut body.canvas,
+                            paint.text,
+                            &mut self.about_rename_input,
+                            ime,
+                            field,
+                            theme,
+                            self.settings.text_size,
+                        );
+                    }
+                    for (r, act) in about.controls {
+                        body.control(r, act);
+                    }
+                    body.extent = bounds.y + about.height + paint.px(layout::CONTENT_PAD_Y);
+                    about_dump_rects = about.dump_rects;
+                }
+                crate::AboutSubpage::Licenses => {
+                    let lic = crate::about_view::build_licenses(
+                        theme,
+                        paint.text,
+                        bounds,
+                        self.settings.text_size,
+                        self.output_scale,
+                    );
+                    body.canvas.push_node(lic.node);
+                    for (r, act) in lic.controls {
+                        body.control(r, act);
+                    }
+                    body.extent = bounds.y + lic.height + paint.px(layout::CONTENT_PAD_Y);
+                }
+                crate::AboutSubpage::Drivers | crate::AboutSubpage::Storage => {
+                    let back_label = tr::t(tr::Key::AboutBackOverview);
+                    let style = paint.style(9.5, 14.0);
+                    let back_w = paint.text.measure_styled(&back_label, style).ceil() as i32
+                        + 2 * (paint.px(10) + 1);
+                    let back_h = paint.px(26);
+                    let back_btn = rect(bounds.x, bounds.y, back_w, back_h);
+                    fill(&mut body.canvas, back_btn, 7.0, color(theme.card()));
+                    stroke(&mut body.canvas, back_btn, 7.0, color(theme.hairline));
+                    paint.center(&mut body, &back_label, back_btn, style, theme.text_2);
+                    body.control(
+                        back_btn,
+                        Action::AboutSubpage(crate::AboutSubpage::Overview),
+                    );
+                    let sub_bounds =
+                        rect(bounds.x, bounds.y + back_h + paint.px(12), bounds.width, 0);
+                    let hw_tab = if self.about_subpage == crate::AboutSubpage::Drivers {
+                        Tab::Drivers
+                    } else {
+                        Tab::Storage
+                    };
+                    paint.hardware_page(
+                        &mut body,
+                        sub_bounds,
+                        &mut self.hardware,
+                        hw_tab,
+                        width + 2 <= COMPACT_WIDTH,
+                        self.keyboard_focus.as_ref(),
+                    );
+                }
+                crate::AboutSubpage::Privacy => paint.about_page(
+                    &mut body,
+                    bounds,
+                    &self.machine,
+                    self.sandbox.total,
+                    width + 2 <= COMPACT_WIDTH,
+                    self.about_subpage,
+                ),
+            },
             Tab::Appearance => {
                 self.device_overlay = Some(paint.appearance(
                     &mut body,
@@ -1388,7 +1532,7 @@ impl App {
         let nav_focus = focus.as_ref().and_then(|action| nav.bounds(action));
         let body_focus = focus.as_ref().and_then(|action| body.bounds(action));
         let reveal = std::mem::take(&mut self.reflow.reveal);
-        let nav_target = nav_focus.or_else(|| nav.bounds(&Action::Tab(self.tab)));
+        let nav_target = nav_focus.or_else(|| nav.bounds(&Action::Tab(layout::nav_tab(self.tab))));
         self.reflow
             .nav
             .fit(nav.extent, height, nav_target.filter(|_| reveal));
@@ -1508,10 +1652,49 @@ impl App {
                         .first()
                         .map(|output| (&output.name, output.mode))
                 ),
-                Tab::About => eprintln!(
-                    "settings-about facts=10 columns={}",
-                    if width + 2 <= COMPACT_WIDTH { 1 } else { 2 }
-                ),
+                Tab::About => {
+                    eprintln!(
+                        "settings-about subpage={:?} columns={}",
+                        self.about_subpage,
+                        if width + 2 <= COMPACT_WIDTH { 1 } else { 2 }
+                    );
+                    eprintln!(
+                        "settings-updates phase={} progress={:.2} available={} flatpak={} dark={} accent={} reduce_motion={} reduce_transparency={}",
+                        self.update.phase,
+                        self.update.progress,
+                        self.update.update_available,
+                        self.update.flatpak_updates,
+                        self.settings.dark,
+                        self.settings.accent,
+                        self.settings.reduce_motion,
+                        self.settings.reduce_transparency
+                    );
+                    for (name, r) in &about_dump_rects {
+                        eprintln!(
+                            "settings-about-rect name={name} x={} y={} w={} h={}",
+                            nav_w + r.left,
+                            r.top - self.reflow.body.offset,
+                            r.width(),
+                            r.height()
+                        );
+                    }
+                    if matches!(
+                        self.about_subpage,
+                        crate::AboutSubpage::Drivers | crate::AboutSubpage::Storage
+                    ) {
+                        let hw_page = if self.about_subpage == crate::AboutSubpage::Drivers {
+                            Tab::Drivers
+                        } else {
+                            Tab::Storage
+                        };
+                        eprintln!(
+                            "settings-hardware page={hw_page:?} rows={} busy={} form=false controls={}",
+                            self.hardware.row_count(),
+                            self.hardware.busy(),
+                            body_stops
+                        );
+                    }
+                }
                 Tab::Permissions => eprintln!(
                     "settings-permissions spaces={} launches={}",
                     self.sandbox.apps.len(),
@@ -1568,8 +1751,17 @@ impl App {
                         format!("default-{index}-candidate-{choice}"),
                     Action::DefaultsRestore => "defaults-restore".into(),
                     Action::AboutSubpage(crate::AboutSubpage::Overview) => "about-overview".into(),
+                    Action::AboutSubpage(crate::AboutSubpage::Drivers) => "about-drivers".into(),
+                    Action::AboutSubpage(crate::AboutSubpage::Storage) => "about-storage".into(),
                     Action::AboutSubpage(crate::AboutSubpage::Licenses) => "about-licenses".into(),
                     Action::AboutSubpage(crate::AboutSubpage::Privacy) => "about-privacy".into(),
+                    Action::AboutRenameStart => "about-rename".into(),
+                    Action::AboutRenameFocus => "about-rename-input".into(),
+                    Action::AboutRenameSave => "about-rename-save".into(),
+                    Action::AboutRenameCancel => "about-rename-cancel".into(),
+                    Action::AboutToggleAdvanced => "about-advanced".into(),
+                    Action::AboutCopyInfo => "about-copy".into(),
+                    Action::AboutOpenStore => "about-store".into(),
                     Action::NetworkToggleRadio => "wifi".into(),
                     Action::NetworkScan => "scan".into(),
                     Action::NetworkConnect(ssid) => format!("connect-{ssid}"),

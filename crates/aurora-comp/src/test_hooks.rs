@@ -1605,6 +1605,15 @@ mod enabled {
             }
 
             if self.test.ime {
+                if cfg!(debug_assertions) && std::env::var_os("AURORA_TEST_IME_TRIGGER").is_some() {
+                    match self.frames {
+                        75 => self.handle_key_event(37u32.into(), KeyState::Pressed),
+                        76 => self.handle_key_event(65u32.into(), KeyState::Pressed),
+                        77 => self.handle_key_event(65u32.into(), KeyState::Released),
+                        78 => self.handle_key_event(37u32.into(), KeyState::Released),
+                        _ => {}
+                    }
+                }
                 const KEYS: [u32; 6] = [57, 31, 43, 38, 32, 65];
                 let start = 100u64;
                 let end = start + KEYS.len() as u64 * 2;

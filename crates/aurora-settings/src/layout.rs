@@ -705,7 +705,10 @@ mod tests {
         // page 2 is 显示, which opens 硬件与视听 and gets its own.
         assert!(rows[1].heading.is_none());
         assert!(rows[2].heading.is_some(), "a new group opens a heading");
-        assert!(rows[3].heading.is_none(), "the rest of group 1 are plain rows");
+        assert!(
+            rows[3].heading.is_none(),
+            "the rest of group 1 are plain rows"
+        );
     }
 
     #[test]
@@ -819,9 +822,21 @@ mod tests {
         let by_keyword = filter("wifi");
         assert_eq!(by_keyword, by_label);
         // Merged sub-page keywords still resolve to their canonical parent.
-        assert!(filter("壁纸").iter().any(|&i| PAGES[i].tab == Tab::Appearance));
-        assert!(filter("打印机").iter().any(|&i| PAGES[i].tab == Tab::Bluetooth));
-        assert!(filter("输入法").iter().any(|&i| PAGES[i].tab == Tab::Language));
+        assert!(
+            filter("壁纸")
+                .iter()
+                .any(|&i| PAGES[i].tab == Tab::Appearance)
+        );
+        assert!(
+            filter("打印机")
+                .iter()
+                .any(|&i| PAGES[i].tab == Tab::Bluetooth)
+        );
+        assert!(
+            filter("输入法")
+                .iter()
+                .any(|&i| PAGES[i].tab == Tab::Language)
+        );
         assert!(filter("更新").iter().any(|&i| PAGES[i].tab == Tab::About));
         // Case does not matter.
         assert_eq!(filter("NETWORK"), by_label);

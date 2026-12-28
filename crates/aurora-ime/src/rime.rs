@@ -337,9 +337,8 @@ pub fn detect_rime_status() -> RimeStatus {
     }
 }
 
-/// Spawn a low-priority background warmup to pre-compile Rime schemas/prisms
-/// and touch the Octagram LM pages into the OS page cache at login so the
-/// first keystroke meets the <= 1 refresh-period latency target.
+/// Spawn a low-priority background warmup to pre-compile user-customized Rime
+/// schemas when the image's prebuilt binaries cannot cover them directly.
 pub fn spawn_background_warmup() {
     let _ = std::thread::Builder::new()
         .name("aurora-ime-warmup".into())
@@ -348,41 +347,45 @@ pub fn spawn_background_warmup() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(SYSTEM_RIME_DATA_DIR));
 
-            // 1. Sequential read-ahead of the offline Octagram grammar model
-            //    so page faults do not hit the first keystroke.
-            let gram = data_root.join(GRAMMAR_MODEL_FILE);
-            if let Ok(mut file) = fs::File::open(&gram) {
-                use std::io::Read as _;
-                let mut sink = [0u8; 64 * 1024];
-                while let Ok(n) = file.read(&mut sink) {
-                    if n == 0 {
-                        break;
-                    }
-                }
+            let shared = if data_root.exists() {
+                data_root
+            } else {
+                PathBuf::from("/usr/share/rime-data")
+            };
+            if !shared.exists() {
+                return;
             }
-
-            // 2. If `rime_deployer` is available and user build cache is absent,
-            //    pre-build schemas in the background.
+            // Do not read the 384 MiB Octagram grammar file wholesale into the
+            // IME service cgroup: librime-octagram mmaps only the pages it
+            // touches, and prebuilt image artifacts in `shared/build` avoid
+            // runtime compilation altogether unless the user wrote custom YAML.
             if let Ok(space) =
                 AppSpace::for_current_user(&AppId::parse("org.freedesktop.fcitx5").unwrap())
             {
                 let user_dir = space.data().join("fcitx5/rime");
-                if user_dir.exists() && !user_dir.join("build/rime_ice.schema.yaml").exists() {
-                    let shared = if data_root.exists() {
-                        data_root
-                    } else {
-                        PathBuf::from("/usr/share/rime-data")
-                    };
-                    if shared.exists() {
-                        let _ = Command::new("rime_deployer")
-                            .arg("--build")
-                            .arg(&user_dir)
-                            .arg(&shared)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
+                let has_prebuilt = shared.join("build/rime_ice.table.bin").is_file();
+                let has_user_custom = fs::read_dir(&user_dir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .any(|e| {
+                        e.file_name()
+                            .to_str()
+                            .is_some_and(|n| n.ends_with(".custom.yaml"))
+                    });
+                if user_dir.exists()
+                    && (!has_prebuilt || has_user_custom)
+                    && !user_dir.join("build/rime_ice.table.bin").exists()
+                {
+                    let _ = Command::new("rime_deployer")
+                        .arg("--build")
+                        .arg(&user_dir)
+                        .arg(&shared)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
                 }
             }
         });

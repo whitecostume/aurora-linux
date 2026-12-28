@@ -177,9 +177,10 @@ impl Page {
         if self.english.to_lowercase().contains(needle) || self.flag.contains(needle) {
             return true;
         }
-        self.id.sub_pages().iter().any(|sub| {
-            sub.english().to_lowercase().contains(needle) || sub.flag().contains(needle)
-        })
+        self.id
+            .sub_pages()
+            .iter()
+            .any(|sub| sub.english().to_lowercase().contains(needle) || sub.flag().contains(needle))
     }
 }
 

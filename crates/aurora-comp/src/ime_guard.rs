@@ -47,7 +47,7 @@ delegate_dispatch!(App: [ZwpInputPopupSurfaceV2: InputMethodPopupSurfaceUserData
 delegate_global_dispatch!(App: [VirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData] => VirtualKeyboardManagerState);
 delegate_dispatch!(App: [VirtualKeyboardManagerV1: ()] => VirtualKeyboardManagerState);
 
-const TIMEOUT: Duration = Duration::from_millis(200);
+const TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Guard {
@@ -77,7 +77,13 @@ impl Guard {
         self.since = None;
     }
 
-    fn observe(&mut self, key: Keycode, state: KeyState) {
+    fn observe(
+        &mut self,
+        key: Keycode,
+        state: KeyState,
+        chord_modifier: bool,
+        panel_visible: bool,
+    ) {
         // XKB codes for Ctrl, Shift, Alt, Caps/Num/Scroll Lock and Super.
         if matches!(
             key.raw(),
@@ -86,6 +92,24 @@ impl Guard {
             return;
         }
         if state == KeyState::Pressed {
+            // IME trigger/control chords (Ctrl+Space, Ctrl+Shift+Space, Ctrl+~,
+            // Alt+Shift, Ctrl+1, etc.) are legitimately consumed by fcitx5
+            // without any input-method-v2 or virtual-keyboard-v1 request. Do
+            // not arm the stall watchdog on them unless an earlier unmodified
+            // key press is already awaiting a response.
+            if chord_modifier && self.since.is_none() {
+                return;
+            }
+            // While the candidate panel is open, candidate navigation and
+            // paging keys (Up, Down, Page_Up, Page_Down, -, =) may be consumed
+            // without altering the Wayland preedit string (e.g. at the first or
+            // last candidate/page, or when only the kimpanel lookup table moves).
+            if panel_visible
+                && self.since.is_none()
+                && matches!(key.raw(), 20 | 21 | 111 | 112 | 116 | 117)
+            {
+                return;
+            }
             self.since.get_or_insert_with(Instant::now);
         }
         if self.since.is_some() {
@@ -116,9 +140,22 @@ pub(super) fn trusted_ime_panel_layer(
 }
 
 impl App {
-    pub(super) fn handle_ime_cursor_control(&self, mut stream: std::os::unix::net::UnixStream) {
+    pub(super) fn handle_ime_cursor_control(&mut self, mut stream: std::os::unix::net::UnixStream) {
+        if crate::trust::control_executable(&stream)
+            .is_some_and(|path| super::executable_matches(&path, "aurora-ime-panel"))
+        {
+            self.ime_panel_responded();
+        }
         let data = serde_json::to_string(&self.ime_cursor_snapshot()).unwrap_or_default();
         crate::control::respond_control_data(&mut stream, &data);
+    }
+
+    /// A trusted `aurora-ime-panel` update proves fcitx5 processed the key over
+    /// its kimpanel D-Bus channel even when the Wayland preedit text is unchanged.
+    pub(super) fn ime_panel_responded(&mut self) {
+        if !self.ime.stalled && self.ime.protected.is_none() && !self.locked {
+            self.ime.responded();
+        }
     }
 
     fn ime_grab(&self) -> bool {
@@ -202,9 +239,13 @@ impl App {
         }
     }
 
-    pub(super) fn observe_ime_key(&mut self, code: Keycode, state: KeyState) {
+    pub(super) fn observe_ime_key(&mut self, code: Keycode, state: KeyState, chord_modifier: bool) {
         if self.ime_grab() {
-            self.ime.observe(code, state);
+            let panel_visible = self
+                .layers
+                .iter()
+                .any(|layer| layer.namespace == "aurora-ime-panel");
+            self.ime.observe(code, state, chord_modifier, panel_visible);
         }
     }
 
@@ -429,17 +470,42 @@ mod tests {
     #[test]
     fn shift_never_arms_and_focus_change_discards_pending_input() {
         let mut guard = Guard::default();
-        guard.observe(50u32.into(), KeyState::Pressed);
+        guard.observe(50u32.into(), KeyState::Pressed, false, false);
         assert!(guard.since.is_none());
-        guard.observe(38u32.into(), KeyState::Pressed);
+        guard.observe(38u32.into(), KeyState::Pressed, false, false);
         let start = guard.since.unwrap();
-        guard.observe(38u32.into(), KeyState::Released);
-        guard.observe(39u32.into(), KeyState::Pressed);
+        guard.observe(38u32.into(), KeyState::Released, false, false);
+        guard.observe(39u32.into(), KeyState::Pressed, false, false);
         assert_eq!(guard.since, Some(start));
         guard.focus_changed();
         assert!(guard.since.is_none() && guard.pending.is_empty());
         guard.stalled = true;
         guard.focus_changed();
         assert!(!guard.stalled);
+    }
+
+    #[test]
+    fn ctrl_space_and_candidate_navigation_do_not_arm_watchdog() {
+        let mut guard = Guard::default();
+        // Ctrl+Space toggles fcitx5 without emitting Wayland preedit/commit.
+        guard.observe(37u32.into(), KeyState::Pressed, true, false);
+        guard.observe(65u32.into(), KeyState::Pressed, true, false);
+        guard.observe(37u32.into(), KeyState::Released, false, false);
+        guard.observe(65u32.into(), KeyState::Released, false, false);
+        assert!(guard.since.is_none());
+        assert!(guard.pending.is_empty());
+
+        // Candidate paging keys while the panel is visible do not arm either.
+        for key in [20u32, 21, 111, 112, 116, 117] {
+            guard.observe(key.into(), KeyState::Pressed, false, true);
+            guard.observe(key.into(), KeyState::Released, false, true);
+            assert!(guard.since.is_none(), "key {key} unexpectedly armed guard");
+        }
+
+        // Plain typing keys still arm the guard even when the panel is visible.
+        guard.observe(57u32.into(), KeyState::Pressed, false, true);
+        assert!(guard.since.is_some());
+        guard.responded();
+        assert!(guard.since.is_none());
     }
 }

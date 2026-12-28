@@ -323,7 +323,9 @@ impl Paint<'_> {
                     }
                     col.extent = card.outer.y + card.outer.height + self.px(layout::CONTENT_PAD_Y);
                 }
-                crate::AboutSubpage::Overview => unreachable!(),
+                crate::AboutSubpage::Overview
+                | crate::AboutSubpage::Drivers
+                | crate::AboutSubpage::Storage => unreachable!(),
             }
             return;
         }

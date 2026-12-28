@@ -6,6 +6,7 @@
 //! fixed page keeps its geometry as the window shrinks. The permissions list
 //! can grow beyond the reference page and scrolls within its content column.
 
+mod about_view;
 mod accessibility;
 mod account_ime;
 mod account_view;
@@ -127,10 +128,6 @@ const SIDEBAR: i32 = layout::NAV_W;
 /// its top edge plus half of the two-line label/description stack. Used for
 /// switches and badges so a control sits on the pair, not on the label alone.
 const ROW_MID: i32 = 22;
-
-/// One line of the About page's `.info-grid`: `padding:4px 0` around an 8.5 px
-/// label, plus its 1 px rule.
-const INFO_ROW_H: i32 = 20;
 
 /// The design's `.monitor`: a 150 px preview panel inside the display card,
 /// with a 230×112 screen box and a stand inside it.
@@ -1091,6 +1088,8 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
 pub(crate) enum AboutSubpage {
     #[default]
     Overview,
+    Drivers,
+    Storage,
     Licenses,
     Privacy,
 }
@@ -1165,8 +1164,22 @@ enum Action {
     DefaultPick(usize, usize),
     /// Reset the four managed default-app categories back to image defaults.
     DefaultsRestore,
-    /// Navigate between About overview, Licences viewer and Privacy summary.
+    /// Navigate between About overview, Drivers, Storage, Licences and Privacy subviews.
     AboutSubpage(AboutSubpage),
+    /// Begin inline editing of the device name in the About Hero card.
+    AboutRenameStart,
+    /// Focus the inline device name input.
+    AboutRenameFocus,
+    /// Commit the edited device name.
+    AboutRenameSave,
+    /// Discard inline device name edits.
+    AboutRenameCancel,
+    /// Toggle the secondary update channel & safe rollback section.
+    AboutToggleAdvanced,
+    /// Copy formatted hardware and OS diagnostics to the Wayland clipboard.
+    AboutCopyInfo,
+    /// Open Aurora Store to review pending Flatpak updates.
+    AboutOpenStore,
     /// Switch the Wi-Fi radio.
     NetworkToggleRadio,
     /// Refresh the Wi-Fi scan.
@@ -2095,16 +2108,17 @@ fn main() -> Result<()> {
     }
 
     let settings = Settings::load();
-    let tab = arguments
+    let requested_page = arguments
         .iter()
         .filter_map(|argument| argument.strip_prefix("--"))
-        .find_map(|flag| {
-            pages::PAGES
-                .iter()
-                .find(|page| page.flag == flag)
-                .map(|page| tab_for(page.id))
-        })
-        .unwrap_or(Tab::Appearance);
+        .find_map(pages::resolve_flag);
+    let (tab, initial_about_subpage) = match requested_page {
+        Some(pages::PageId::Updates) => (Tab::About, AboutSubpage::Overview),
+        Some(pages::PageId::Drivers) => (Tab::About, AboutSubpage::Drivers),
+        Some(pages::PageId::Storage) => (Tab::About, AboutSubpage::Storage),
+        Some(id) => (tab_for(id), AboutSubpage::Overview),
+        None => (Tab::Appearance, AboutSubpage::Overview),
+    };
     // The interface language is process-wide state, so it has to be in place
     // before the first string is composed — including the xdg title below.
     i18n::set_language(settings.language);
@@ -2152,7 +2166,14 @@ fn main() -> Result<()> {
         typing: input_devices::Typing::default(),
         power_daemon_connected: false,
         power_status: String::new(),
-        about_subpage: AboutSubpage::Overview,
+        about_subpage: initial_about_subpage,
+        about_storage: system_storage::read().unwrap_or_default(),
+        about_advanced_open: env::var_os("AURORA_ABOUT_ADVANCED").is_some(),
+        about_renaming: false,
+        about_rename_input: TextInput::new().with_max_chars(48),
+        about_copied_until: None,
+        pending_copy: None,
+        output_scale: 1.0,
         icon_cache: power_profile::IconCache::default(),
         update: UpdateInfo::load(),
         update_request: None,
@@ -2187,6 +2208,12 @@ fn main() -> Result<()> {
     }
     if hardware::is_tab(tab) {
         app.hardware.enter(tab);
+    } else if tab == Tab::About {
+        match initial_about_subpage {
+            AboutSubpage::Drivers => app.hardware.enter(Tab::Drivers),
+            AboutSubpage::Storage => app.hardware.enter(Tab::Storage),
+            _ => {}
+        }
     }
 
     // Headless hooks: the network page's controls are otherwise only reachable
@@ -2274,6 +2301,14 @@ fn main() -> Result<()> {
     }
     if let Ok(subpage) = env::var("AURORA_ABOUT_SUBPAGE") {
         app.about_subpage = match subpage.as_str() {
+            "drivers" => {
+                app.hardware.enter(Tab::Drivers);
+                AboutSubpage::Drivers
+            }
+            "storage" => {
+                app.hardware.enter(Tab::Storage);
+                AboutSubpage::Storage
+            }
             "licenses" => AboutSubpage::Licenses,
             "privacy" => AboutSubpage::Privacy,
             _ => AboutSubpage::Overview,
@@ -2292,6 +2327,7 @@ fn main() -> Result<()> {
         (iw as i32, ih as i32)
     });
     config.enable_ime = true;
+    config.enable_clipboard = true;
     config.tick_interval = Duration::from_millis(100);
     config.settings = Some(app.settings.clone());
     run_app(config, app)?;
@@ -2331,8 +2367,15 @@ struct App {
     power_daemon_connected: bool,
     /// Feedback from the last power-mode change.
     power_status: String,
-    /// Active subview inside Settings -> About.
+    /// Active subview inside Settings -> About & Updates.
     about_subpage: AboutSubpage,
+    about_storage: Vec<system_storage::Entry>,
+    about_advanced_open: bool,
+    about_renaming: bool,
+    about_rename_input: TextInput,
+    about_copied_until: Option<Instant>,
+    pending_copy: Option<String>,
+    output_scale: f32,
     /// Cached decoded PNG app icons for the Defaults table.
     icon_cache: power_profile::IconCache,
     /// Snapshot of `org.aurora.Update1`, refreshed after every action.
@@ -2381,7 +2424,8 @@ impl App {
     fn uses_reflow(&self) -> bool {
         matches!(
             self.tab,
-            Tab::Accounts
+            Tab::About
+                | Tab::Accounts
                 | Tab::Appearance
                 | Tab::Wallpaper
                 | Tab::Pointer
@@ -2396,6 +2440,7 @@ impl App {
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
         self.drag_range = None;
+        self.about_renaming = false;
         if tab != self.tab {
             self.typing = input_devices::Typing::default();
         }
@@ -2407,7 +2452,9 @@ impl App {
         }
         if tab == Tab::About {
             self.machine.graphics = machine::Machine::read_graphics();
+            self.about_storage = system_storage::read().unwrap_or_default();
             self.about_subpage = AboutSubpage::Overview;
+            self.refresh_display_outputs();
         }
         if tab == Tab::Power && self.tab != tab {
             self.refresh_power_profile();
@@ -2900,7 +2947,7 @@ impl App {
         }
         for row in nav_rows {
             let page = &layout::PAGES[row.page];
-            let active = self.tab == page.tab;
+            let active = layout::nav_tab(self.tab) == page.tab;
             if let Some(heading) = row.heading {
                 nav.draw_styled(
                     &aurora_i18n::group_label(page.info.group),
@@ -2964,10 +3011,9 @@ impl App {
                 .find(|(_, item)| item == focus)
                 .map(|(region, _)| *region)
         });
-        let active_page = self
-            .regions
-            .iter()
-            .find_map(|(region, item)| (*item == Action::Tab(self.tab)).then_some(*region));
+        let active_page = self.regions.iter().find_map(|(region, item)| {
+            (*item == Action::Tab(layout::nav_tab(self.tab))).then_some(*region)
+        });
         let reveal_body = self.reflow.reveal;
         let nav_offset =
             self.reflow
@@ -3007,23 +3053,13 @@ impl App {
         // The page identity is shared with the launcher's search, so the
         // heading comes from the same catalogue the nav uses instead of a
         // second match that could fall out of step with the page labels.
-        let page_info = layout::PAGES
-            .iter()
-            .find(|page| page.tab == self.tab)
-            .expect("every tab is in the nav")
-            .info;
-        let (title, subtitle) = if page_info.id == pages::PageId::Language {
+        let page_id = layout::page_id_for(self.tab);
+        let (title, subtitle) = if page_id == pages::PageId::Language {
             // The delivered language page rewrote its subtitle; the shared
             // catalogue still carries the pre-delivery sentence for the shell.
-            (
-                tr::page_title(page_info.id),
-                tr::t(tr::Key::LanguageSubtitle),
-            )
+            (tr::page_title(page_id), tr::t(tr::Key::LanguageSubtitle))
         } else {
-            (
-                tr::page_title(page_info.id),
-                tr::page_subtitle(page_info.id),
-            )
+            (tr::page_title(page_id), tr::page_subtitle(page_id))
         };
         // The heading sits where `settings.html` puts it: `h1` at the top of
         // the 24 px padded content column in a 34 px line box, its 15 px
@@ -3055,6 +3091,32 @@ impl App {
             ),
             tertiary,
         );
+        let sub_tabs = layout::sub_tabs(self.tab);
+        if !sub_tabs.is_empty() {
+            let (mut bar_node, bar_controls, _) = about_view::build_sub_tabs(
+                sub_tabs,
+                self.tab,
+                &theme,
+                &self.text,
+                layout::Rect {
+                    x: 0,
+                    y: content.y + 4 - permissions_offset,
+                    width: content_width,
+                    height: 0,
+                },
+                self.settings.text_size,
+                self.output_scale,
+            );
+            let bar_w = bar_controls.last().map_or(0, |(r, _)| r.x + r.width + 4);
+            let shift_x = content_x + (content_width - bar_w).max(0);
+            bar_node.bounds.left += shift_x;
+            bar_node.bounds.right += shift_x;
+            canvas.push_node(bar_node);
+            for (mut r, act) in bar_controls {
+                r.x += shift_x;
+                self.regions.push((Region::from(r), act));
+            }
+        }
 
         let page = widgets::Painter::new(widgets::Palette {
             card,
@@ -5565,273 +5627,7 @@ impl App {
                     &tr::t(tr::Key::UpdatePolicyNote),
                 );
             }
-            Tab::About => match self.about_subpage {
-                AboutSubpage::Licenses => {
-                    let back_label = tr::t(tr::Key::AccountBack);
-                    let back_w = widgets::button_width(&mut self.text, &back_label);
-                    let back_rect = layout::Rect {
-                        x: content_x,
-                        y: layout::content_rect().y + layout::PAGE_HEADING_H,
-                        width: back_w,
-                        height: widgets::BUTTON_H,
-                    };
-                    page.button(&mut canvas, &mut self.text, back_rect, &back_label, true);
-                    self.regions.push((
-                        Region::from(back_rect),
-                        Action::AboutSubpage(AboutSubpage::Overview),
-                    ));
-
-                    let row_h = 34;
-                    let list_card = layout::card(
-                        0,
-                        widgets::BUTTON_H + 12,
-                        layout::card_height(0)
-                            + power_profile::OPEN_SOURCE_LICENSES.len() as i32 * row_h
-                            + 6,
-                    );
-                    page.card(&mut canvas, list_card);
-                    page.title(
-                        &mut canvas,
-                        &mut self.text,
-                        list_card,
-                        &tr::t(tr::Key::AboutLicensesTitle),
-                    );
-                    for (index, (name, spdx, summary)) in
-                        power_profile::OPEN_SOURCE_LICENSES.iter().enumerate()
-                    {
-                        let y = list_card.rows_top + index as i32 * row_h;
-                        if index > 0 {
-                            canvas.fill_rect(
-                                list_card.rect.x + layout::CARD_PAD,
-                                y,
-                                list_card.rect.width - 2 * layout::CARD_PAD,
-                                1,
-                                divider,
-                            );
-                        }
-                        canvas.draw_styled(
-                            name,
-                            list_card.rect.x + layout::CARD_PAD,
-                            y + 4,
-                            220.0,
-                            TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL),
-                            text,
-                        );
-                        canvas.draw_styled(
-                            summary,
-                            list_card.rect.x + layout::CARD_PAD,
-                            y + 18,
-                            (list_card.rect.width - 2 * layout::CARD_PAD - 150) as f32,
-                            TextStyle::new(8.5, 12.0, "Inter"),
-                            tertiary,
-                        );
-                        page.badge(
-                            &mut canvas,
-                            &mut self.text,
-                            list_card.rect.x + list_card.rect.width - layout::CARD_PAD,
-                            y + row_h / 2,
-                            spdx,
-                            Tone::Neutral,
-                        );
-                    }
-                    page.note(
-                        &mut canvas,
-                        &mut self.text,
-                        content_x,
-                        list_card.rect.y + list_card.rect.height + 10,
-                        content_width,
-                        &tr::t(tr::Key::AboutLicensesNote),
-                    );
-                }
-                AboutSubpage::Privacy => {
-                    let back_label = tr::t(tr::Key::AccountBack);
-                    let back_w = widgets::button_width(&mut self.text, &back_label);
-                    let back_rect = layout::Rect {
-                        x: content_x,
-                        y: layout::content_rect().y + layout::PAGE_HEADING_H,
-                        width: back_w,
-                        height: widgets::BUTTON_H,
-                    };
-                    page.button(&mut canvas, &mut self.text, back_rect, &back_label, true);
-                    self.regions.push((
-                        Region::from(back_rect),
-                        Action::AboutSubpage(AboutSubpage::Overview),
-                    ));
-
-                    let priv_card = layout::card(0, widgets::BUTTON_H + 12, layout::card_height(4));
-                    page.card(&mut canvas, priv_card);
-                    page.title(
-                        &mut canvas,
-                        &mut self.text,
-                        priv_card,
-                        &tr::t(tr::Key::AboutPrivacyTitle),
-                    );
-                    let rows = [
-                        (
-                            tr::t(tr::Key::AboutPrivacyTelemetry),
-                            tr::t(tr::Key::AboutPrivacyTelemetryDetail),
-                            Some((tr::t(tr::Key::Off), Tone::Ok)),
-                            None,
-                        ),
-                        (
-                            tr::t(tr::Key::AboutPrivacySandbox),
-                            tr::t(tr::Key::AboutPrivacySandboxDetail),
-                            None,
-                            Some((
-                                tr::t(tr::Key::AboutOpenPermissions),
-                                Action::Tab(Tab::Permissions),
-                            )),
-                        ),
-                        (
-                            tr::t(tr::Key::AboutPrivacyAudit),
-                            tr::t(tr::Key::AboutPrivacyAuditDetail),
-                            Some((tr::t(tr::Key::Enabled), Tone::Ok)),
-                            None,
-                        ),
-                        (
-                            tr::t(tr::Key::AboutPrivacyAi),
-                            tr::t(tr::Key::AboutPrivacyAiDetail),
-                            Some((tr::t(tr::Key::Restricted), Tone::Neutral)),
-                            None,
-                        ),
-                    ];
-                    for (index, (label, detail, badge, button)) in rows.into_iter().enumerate() {
-                        let row = layout::row(priv_card, index as i32);
-                        if index > 0 {
-                            page.row_rule(&mut canvas, row);
-                        }
-                        page.row(&mut canvas, &mut self.text, row, &label, &detail);
-                        if let Some((text_badge, tone)) = badge {
-                            page.badge(
-                                &mut canvas,
-                                &mut self.text,
-                                row.control.x + row.control.width,
-                                row.rect.y + ROW_MID,
-                                &text_badge,
-                                tone,
-                            );
-                        }
-                        if let Some((btn_label, action)) = button {
-                            let btn_w = widgets::button_width(&mut self.text, &btn_label);
-                            let btn_rect = layout::Rect {
-                                x: row.control.x + row.control.width - btn_w,
-                                y: row.control.y,
-                                width: btn_w,
-                                height: widgets::BUTTON_H,
-                            };
-                            page.button(&mut canvas, &mut self.text, btn_rect, &btn_label, true);
-                            self.regions.push((Region::from(btn_rect), action));
-                        }
-                    }
-                }
-                AboutSubpage::Overview => {
-                    let version = env!("CARGO_PKG_VERSION");
-                    let facts_rows = 5;
-                    let card_box =
-                        layout::card(0, 0, layout::card_height(0) + facts_rows * INFO_ROW_H + 6);
-                    page.card(&mut canvas, card_box);
-                    page.title(
-                        &mut canvas,
-                        &mut self.text,
-                        card_box,
-                        &format!("Aurora {version}"),
-                    );
-                    page.title_note(&mut canvas, &mut self.text, card_box, "immutable · signed");
-
-                    let grid_top = card_box.rows_top;
-                    let column_w = (card_box.rect.width - 2 * layout::CARD_PAD - 18) / 2;
-                    let machine = &self.machine;
-                    let mut all: Vec<(String, String)> = vec![
-                        (tr::t(tr::Key::System), format!("Aurora {version}")),
-                        (tr::t(tr::Key::Session), "Wayland · aurora-comp".to_string()),
-                        ("Shell".to_string(), "Aurora Shell · wl_shm".to_string()),
-                        (
-                            tr::t(tr::Key::Sandbox),
-                            tr::one(tr::Key::AppSpacesCount, self.sandbox.total),
-                        ),
-                        (tr::t(tr::Key::Fonts), "Inter / Noto Sans CJK".to_string()),
-                        (tr::t(tr::Key::Updates), "bootc + cosign".to_string()),
-                    ];
-                    let machine_rows = machine.rows();
-                    all.push((tr::t(tr::Key::Kernel), machine_rows[0].1.clone()));
-                    all.push((tr::t(tr::Key::Processor), machine_rows[1].1.clone()));
-                    all.push((tr::t(tr::Key::Memory), machine_rows[2].1.clone()));
-                    all.push((tr::t(tr::Key::Graphics), machine_rows[3].1.clone()));
-                    for (index, (label, value)) in all.iter().enumerate() {
-                        let column = index as i32 % 2;
-                        let line = index as i32 / 2;
-                        let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
-                        let y = grid_top + line * INFO_ROW_H;
-                        canvas.draw_text(
-                            label,
-                            x,
-                            y + 5,
-                            90.0,
-                            8.5,
-                            12.0,
-                            "Inter",
-                            TextWeight::NORMAL,
-                            tertiary,
-                        );
-                        canvas.draw_text(
-                            value,
-                            x + 94,
-                            y + 5,
-                            (column_w - 94) as f32,
-                            8.5,
-                            12.0,
-                            "Inter",
-                            TextWeight::MEDIUM,
-                            text,
-                        );
-                        canvas.fill_rect(x, y + INFO_ROW_H - 1, column_w, 1, divider);
-                    }
-
-                    let second = layout::card(
-                        0,
-                        card_box.rect.height + layout::CARD_GAP,
-                        layout::card_height(2),
-                    );
-                    page.card(&mut canvas, second);
-                    page.title(
-                        &mut canvas,
-                        &mut self.text,
-                        second,
-                        &tr::t(tr::Key::LicensesAndCredits),
-                    );
-                    let rows: [(&str, &str, &str, AboutSubpage); 2] = [
-                        (
-                            &tr::t(tr::Key::OpenSource),
-                            &tr::t(tr::Key::OpenSourceDetail),
-                            &tr::t(tr::Key::ViewLicenses),
-                            AboutSubpage::Licenses,
-                        ),
-                        (
-                            &tr::t(tr::Key::Privacy),
-                            &tr::t(tr::Key::PrivacyDetail),
-                            &tr::t(tr::Key::PrivacySettings),
-                            AboutSubpage::Privacy,
-                        ),
-                    ];
-                    for (index, (label, detail, button, target)) in rows.iter().enumerate() {
-                        let row = layout::row(second, index as i32);
-                        if index > 0 {
-                            page.row_rule(&mut canvas, row);
-                        }
-                        page.row(&mut canvas, &mut self.text, row, label, detail);
-                        let button_w = widgets::button_width(&mut self.text, button);
-                        let rect = layout::Rect {
-                            x: row.control.x + row.control.width - button_w,
-                            y: row.control.y,
-                            width: button_w,
-                            height: widgets::BUTTON_H,
-                        };
-                        page.button(&mut canvas, &mut self.text, rect, button, true);
-                        self.regions
-                            .push((Region::from(rect), Action::AboutSubpage(*target)));
-                    }
-                }
-            },
+            Tab::About => unreachable!("about always uses reflow"),
         }
 
         if let Some(action) = &self.keyboard_focus
@@ -5889,7 +5685,11 @@ impl App {
         if self.switches.animating() {
             feedback.request_frame();
         }
-        let origin = layout::page_origin(width, height, zoom);
+        let origin = if self.uses_reflow() {
+            (0, 0)
+        } else {
+            layout::page_origin(width, height, zoom)
+        };
         canvas.into_fitted_node(
             width,
             height,
@@ -6543,7 +6343,65 @@ impl App {
             }
             Action::AboutSubpage(subpage) => {
                 self.about_subpage = subpage;
+                self.about_renaming = false;
+                match subpage {
+                    AboutSubpage::Drivers => self.hardware.enter(Tab::Drivers),
+                    AboutSubpage::Storage => self.hardware.enter(Tab::Storage),
+                    AboutSubpage::Overview => {
+                        self.about_storage = system_storage::read().unwrap_or_default();
+                    }
+                    _ => {}
+                }
                 self.reflow.reset_body();
+            }
+            Action::AboutRenameStart => {
+                let current = about_view::resolve_device_name(self.settings.device_name.as_deref());
+                self.about_rename_input.clear();
+                self.about_rename_input.insert_str(&current);
+                self.about_rename_input.select_all();
+                self.about_renaming = true;
+                self.nav_focused = false;
+                self.keyboard_focus = Some(Action::AboutRenameFocus);
+            }
+            Action::AboutRenameFocus => {
+                self.about_renaming = true;
+                self.nav_focused = false;
+            }
+            Action::AboutRenameSave => {
+                let next = self.about_rename_input.text().trim().to_owned();
+                if !next.is_empty() {
+                    self.settings.device_name = Some(next.clone());
+                    let _ = Settings::edit(|s| {
+                        s.device_name = Some(next.clone());
+                        Ok(())
+                    });
+                    let _ = Command::new("hostnamectl")
+                        .args(["--pretty", "set-hostname", &next])
+                        .spawn();
+                }
+                self.about_renaming = false;
+                self.keyboard_focus = Some(Action::AboutRenameStart);
+            }
+            Action::AboutRenameCancel => {
+                self.about_renaming = false;
+                self.keyboard_focus = Some(Action::AboutRenameStart);
+            }
+            Action::AboutToggleAdvanced => {
+                self.about_advanced_open = !self.about_advanced_open;
+            }
+            Action::AboutCopyInfo => {
+                let device = about_view::resolve_device_name(self.settings.device_name.as_deref());
+                let text = about_view::format_system_info(
+                    &device,
+                    &self.machine,
+                    self.outputs.first(),
+                    &self.about_storage,
+                );
+                self.pending_copy = Some(text);
+                self.about_copied_until = Some(Instant::now() + Duration::from_secs(2));
+            }
+            Action::AboutOpenStore => {
+                let _ = Command::new("aurora-store").spawn();
             }
             Action::SetRange(slider, step) => {
                 if slider.step(&self.settings) == step {
@@ -6806,6 +6664,45 @@ impl App {
             }
             return true;
         }
+        if self.tab == Tab::About && self.about_renaming {
+            match event.keysym {
+                Keysym::Escape => {
+                    self.about_renaming = false;
+                    self.keyboard_focus = Some(Action::AboutRenameStart);
+                }
+                Keysym::Return | Keysym::KP_Enter => {
+                    self.activate_action(Action::AboutRenameSave, true);
+                }
+                Keysym::BackSpace => {
+                    self.about_rename_input.backspace();
+                }
+                Keysym::Delete => {
+                    self.about_rename_input.delete_forward();
+                }
+                Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End => {
+                    let movement = match event.keysym {
+                        Keysym::Left => aurora_text::Movement::Left,
+                        Keysym::Right => aurora_text::Movement::Right,
+                        Keysym::Home => aurora_text::Movement::Home,
+                        _ => aurora_text::Movement::End,
+                    };
+                    self.about_rename_input
+                        .move_caret(movement, self.modifiers.shift);
+                }
+                Keysym::a | Keysym::A if self.modifiers.ctrl => {
+                    self.about_rename_input.select_all();
+                }
+                _ => {
+                    if let Some(text) = event.utf8.as_deref()
+                        && !self.modifiers.ctrl
+                        && !self.modifiers.alt
+                    {
+                        self.about_rename_input.insert_str(text);
+                    }
+                }
+            }
+            return true;
+        }
         // The nav's search field, when focused. It owns the keyboard until
         // Escape or a click elsewhere, so typing "/" or a Chinese label filters
         // the page list without a modal.
@@ -6975,6 +6872,7 @@ impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
+        self.output_scale = ctx.scale_factor().max(1.0);
         let (feedback, ime) = ctx.feedback_and_ime();
         self.draw(feedback, ime)
     }
@@ -6987,6 +6885,9 @@ impl AuroraApp for App {
         if std::mem::take(&mut self.title_dirty) {
             ctx.set_title(tr::t(tr::Key::SettingsTitle));
         }
+        if let Some(text) = self.pending_copy.take() {
+            ctx.copy_text(text, None);
+        }
         self.sync_account_ime(ctx);
     }
 
@@ -6998,6 +6899,9 @@ impl AuroraApp for App {
 
     fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
         if self.handle_pointer(&event) {
+            if let Some(text) = self.pending_copy.take() {
+                ctx.copy_text(text, None);
+            }
             ctx.request_redraw();
         }
         if self.exit {
@@ -7011,6 +6915,9 @@ impl AuroraApp for App {
         }
         self.modifiers = event.modifiers;
         if self.handle_key(event) {
+            if let Some(text) = self.pending_copy.take() {
+                ctx.copy_text(text, None);
+            }
             ctx.request_redraw();
         }
         if self.exit {
@@ -7105,7 +7012,16 @@ impl AuroraApp for App {
         if self.sound.poll(self.tab == Tab::Sound) && self.tab == Tab::Sound {
             ctx.request_redraw();
         }
-        if self.hardware.poll(self.tab) {
+        let hw_tab = if self.tab == Tab::About {
+            match self.about_subpage {
+                AboutSubpage::Drivers => Tab::Drivers,
+                AboutSubpage::Storage => Tab::Storage,
+                _ => Tab::About,
+            }
+        } else {
+            self.tab
+        };
+        if self.hardware.poll(hw_tab) {
             ctx.request_redraw();
         }
         if self.accounts.poll() && self.tab == Tab::Accounts {
@@ -7115,9 +7031,17 @@ impl AuroraApp for App {
             }
             ctx.request_redraw();
         }
+        if let Some(until) = self.about_copied_until
+            && Instant::now() >= until
+        {
+            self.about_copied_until = None;
+            if self.tab == Tab::About {
+                ctx.request_redraw();
+            }
+        }
         if self.finish_update_request() {
             ctx.request_redraw();
-        } else if self.tab == Tab::Updates
+        } else if matches!(self.tab, Tab::About | Tab::Updates)
             && self.update_request.is_none()
             && matches!(
                 self.update.phase.as_str(),

@@ -848,13 +848,63 @@ fn rime_ice_available() -> bool {
         })
 }
 
+fn rime_prebuilt_available(shared_dir: &Path) -> bool {
+    [
+        "default.yaml",
+        "rime_ice.schema.yaml",
+        "rime_ice.prism.bin",
+        "rime_ice.table.bin",
+    ]
+    .into_iter()
+    .all(|name| {
+        shared_dir
+            .join("build")
+            .join(name)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
+}
+
 fn seed_rime_overlays(space: &AppSpace) {
-    let src_dir = Path::new("/usr/share/aurora/ime/rime");
+    seed_rime_overlays_in(
+        Path::new("/usr/share/aurora/ime/rime"),
+        Path::new("/usr/share/aurora/rime-data"),
+        &space.data().join("fcitx5/rime"),
+    );
+}
+
+fn seed_rime_overlays_in(src_dir: &Path, shared_dir: &Path, dst_dir: &Path) {
     if !src_dir.is_dir() {
         return;
     }
-    let dst_dir = space.data().join("fcitx5/rime");
-    if std::fs::create_dir_all(&dst_dir).is_err() {
+    if std::fs::create_dir_all(dst_dir).is_err() {
+        return;
+    }
+    if rime_prebuilt_available(shared_dir) {
+        // The image's prebuilt Rime data already bakes in Aurora's default
+        // overlays. Copying stock `*.custom.yaml` into the user directory
+        // makes librime discard the prebuilt binaries and spend ~10 s / ~1 GiB
+        // RSS recompiling on first login. Remove identical unmodified stock
+        // copies left by an incomplete prior deployment, keeping any user edits.
+        if !dst_dir.join("build/rime_ice.table.bin").exists()
+            && let Ok(entries) = std::fs::read_dir(src_dir)
+        {
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if src.is_file()
+                    && let Some(name) = src.file_name()
+                {
+                    let dst = dst_dir.join(name);
+                    if dst.is_file()
+                        && let (Ok(stock), Ok(existing)) =
+                            (std::fs::read(&src), std::fs::read(&dst))
+                        && stock == existing
+                    {
+                        let _ = std::fs::remove_file(&dst);
+                    }
+                }
+            }
+        }
         return;
     }
     if let Ok(entries) = std::fs::read_dir(src_dir) {
@@ -1122,4 +1172,73 @@ fn show_audit(path: Option<&Path>) -> Result<()> {
         exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod ime_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn skips_seeding_stock_overlays_and_cleans_unbuilt_duplicates_when_prebuilt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("overlays");
+        let shared = tmp.path().join("rime-data");
+        let dst = tmp.path().join("user-rime");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(shared.join("build")).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+
+        std::fs::write(
+            src.join("default.custom.yaml"),
+            b"patch:\n  menu/page_size: 7\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("rime_ice.custom.yaml"), b"patch:\n  a: 1\n").unwrap();
+        for name in [
+            "default.yaml",
+            "rime_ice.schema.yaml",
+            "rime_ice.prism.bin",
+            "rime_ice.table.bin",
+        ] {
+            std::fs::write(shared.join("build").join(name), b"prebuilt").unwrap();
+        }
+        // Unmodified stock copy from a prior incomplete deploy is cleaned up;
+        // customized user overlay is preserved.
+        std::fs::write(
+            dst.join("default.custom.yaml"),
+            b"patch:\n  menu/page_size: 7\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dst.join("rime_ice.custom.yaml"),
+            b"patch:\n  custom: true\n",
+        )
+        .unwrap();
+
+        seed_rime_overlays_in(&src, &shared, &dst);
+
+        assert!(!dst.join("default.custom.yaml").exists());
+        assert_eq!(
+            std::fs::read(dst.join("rime_ice.custom.yaml")).unwrap(),
+            b"patch:\n  custom: true\n"
+        );
+    }
+
+    #[test]
+    fn seeds_stock_overlays_when_prebuilt_artifacts_are_absent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("overlays");
+        let shared = tmp.path().join("rime-data");
+        let dst = tmp.path().join("user-rime");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(src.join("default.custom.yaml"), b"patch:\n").unwrap();
+
+        seed_rime_overlays_in(&src, &shared, &dst);
+
+        assert_eq!(
+            std::fs::read(dst.join("default.custom.yaml")).unwrap(),
+            b"patch:\n"
+        );
+    }
 }

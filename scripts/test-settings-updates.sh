@@ -150,8 +150,13 @@ grep -q 'settings-updates .* available=true' "$TMP/settings.log" || {
     cat "$TMP/settings.log" >&2
     exit 1
 }
-grep -q 'page=Updates width=1118 height=684 nav=224 scale=1.25 .*body_stops=4' "$TMP/settings.log" || {
-    echo "Updates tab test failed: reference window or enabled controls differ" >&2
+grep -q 'page=About width=1118 height=684 nav=224 scale=1.25' "$TMP/settings.log" || {
+    echo "Updates tab test failed: --updates did not route to unified About & Updates page" >&2
+    cat "$TMP/settings.log" >&2
+    exit 1
+}
+grep -q 'settings-about-rect name=about.update_download ' "$TMP/settings.log" || {
+    echo "Updates tab test failed: Download action missing from unified About & Updates card" >&2
     cat "$TMP/settings.log" >&2
     exit 1
 }

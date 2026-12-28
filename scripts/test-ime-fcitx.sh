@@ -47,12 +47,15 @@ mkdir -m 0700 "$XDG_RUNTIME_DIR"
 # app space (XDG_CONFIG_HOME=/app/config there), not in the test's home.
 SPACE="$XDG_DATA_HOME/aurora/apps/org.freedesktop.fcitx5"
 mkdir -p "$SPACE/config/fcitx5" "$SPACE/data" "$SPACE/cache" "$SPACE/runtime"
-# The launcher seeds the default profile. Turn it on immediately for the
-# deterministic typing fixture.
-cat >"$SPACE/config/fcitx5/config" <<'EOF'
+# The launcher seeds the default profile. In probe mode, exercise the real
+# Ctrl+Space trigger shortcut (with ActiveByDefault off, matching the shipped
+# image) so regressions in the compositor's IME stall watchdog are caught.
+if [[ ${AURORA_TEST_IME_APP:-probe} != probe || ${AURORA_TEST_IME_EDITOR:-0} == 1 ]]; then
+    cat >"$SPACE/config/fcitx5/config" <<'EOF'
 [Behavior]
 ActiveByDefault=True
 EOF
+fi
 
 SOCKET="wayland-fcitx-test-$$"
 COMP_LOG="$TMP/comp.log"
@@ -90,7 +93,7 @@ export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
 click=300,200
 if [[ $CLIENT == store ]]; then click=700,167; fi
 if [[ $CLIENT == skia-launcher ]]; then click=45,98; fi
-if [[ $CLIENT == probe ]]; then export AURORA_TEST_IME_SWITCH=1; fi
+if [[ $CLIENT == probe ]]; then export AURORA_TEST_IME_SWITCH=1 AURORA_TEST_IME_TRIGGER=1; fi
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$BIN_DIR/aurora-comp" \
     --backend headless \
