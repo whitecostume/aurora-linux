@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- About & Updates shows the installed Aurora release and, when available, the Fedora base version.\n- Rime preferences are simpler, and changing input defaults avoids unnecessary schema rebuilds. Rime data is now readable by desktop sessions.\n- Fixed an SELinux conflict that could prevent the system update service from starting.\n\n## Known Limitations\n\n- Redraw performance at 2× scale and EGL presentation across multiple monitors still need validation on physical hardware."
+}
