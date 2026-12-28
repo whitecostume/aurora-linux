@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Settings has a streamlined sidebar with 12 pages and a combined About & Updates page. You can rename your device, copy system information, open the Drivers and Storage pages, and manage system updates from there.\n- Updated app icons and added distinct Trash icons for empty and full states.\n- AppImage integration now reads desktop metadata from DwarFS payloads as well as SquashFS. AppImages with eligible desktop IDs can register a D-Bus name for single-instance behavior.\n\n## Known Limitations\n\n- Redraw performance at 2× scale and EGL presentation across multiple monitors still need validation on physical hardware."
+}
