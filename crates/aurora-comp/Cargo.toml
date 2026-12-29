@@ -15,7 +15,7 @@ test-hooks = []
 [dependencies]
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
-aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "logind"] }
+aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "logind", "portal-filetransfer"] }
 aurora-i18n.workspace = true
 aurora-motion = { path = "../aurora-motion" }
 aurora-text = { path = "../aurora-text" }
@@ -36,6 +36,7 @@ wayland-server.workspace = true
 wayland-protocols-misc = { workspace = true, features = ["server"] }
 wayland-protocols-wlr = { workspace = true, features = ["server"] }
 winit.workspace = true
+x11rb.workspace = true
 zbus.workspace = true
 
 [build-dependencies]

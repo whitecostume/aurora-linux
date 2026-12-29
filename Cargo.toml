@@ -132,6 +132,7 @@ wayland-protocols = { version = "0.32", features = ["server", "unstable", "stagi
 wayland-protocols-misc = "0.3"
 wayland-protocols-wlr = { version = "0.3", default-features = false }
 winit = "0.30"
+x11rb = { version = "0.13", features = ["xfixes"] }
 zbus = "5"
 zeroize = "1"
 async-io = "2"

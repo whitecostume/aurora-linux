@@ -2139,6 +2139,8 @@ impl App {
             self.external_target_name(Some(target))
         ));
         let sender = self.drop_sender.clone();
+        let desktop_move = payload.mime == ops::drop::DESKTOP_TRANSFER
+            && payload.action == aurora_ui::app::AppDndAction::Move;
         std::thread::spawn(move || {
             let result = if !destination.is_dir() {
                 Err(format!("{} is not a folder", destination.display()))
@@ -2146,6 +2148,8 @@ impl App {
                 let paths = parse_drop_payload(&payload.mime, &payload.text);
                 if paths.is_empty() {
                     Err("the drop contained no local files".to_string())
+                } else if desktop_move {
+                    Ok(move_or_copy_desktop_sources(paths, &destination))
                 } else {
                     Ok(copy_drop_sources(paths, &destination))
                 }
@@ -2295,7 +2299,7 @@ impl App {
             return;
         };
         let icon = Some(DragIcon {
-            surface: self.build_drag_icon(&label),
+            surface: self.build_drag_icon(&label, aurora_ui::app::AppDndAction::Copy),
             offset: DRAG_ICON_OFFSET,
         });
         let drag = self.drag.as_mut().unwrap();
@@ -2306,6 +2310,7 @@ impl App {
                 ops::drop::URI_LIST,
                 "text/plain",
                 ops::drop::DESKTOP_TRANSFER,
+                ops::drop::PORTAL_FILETRANSFER,
             ],
             actions: AppDndAction::Copy | AppDndAction::Move,
             serial,
@@ -2327,13 +2332,23 @@ impl App {
         })
     }
 
-    /// Rasterize the small card the compositor draws under the pointer.
-    fn build_drag_icon(&mut self, label: &str) -> RasterSurface {
+    /// Rasterize the small card the compositor draws under the pointer,
+    /// including a `+` (Copy) or `→` (Move) action badge.
+    fn build_drag_icon(
+        &mut self,
+        label: &str,
+        action: aurora_ui::app::AppDndAction,
+    ) -> RasterSurface {
         let theme = self.theme;
         let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         let style = TextStyle::new(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM);
+        let badge_style = TextStyle::new(11.0, 14.0, "Inter").weight(TextWeight::BOLD);
+        let is_move = action == aurora_ui::app::AppDndAction::Move;
+        let badge = if is_move { "→" } else { "+" };
+        let badge_size = 18;
+        let badge_gap = 6;
         let text_width = self.text.measure_styled(label, style).ceil() as i32;
-        let width = (text_width + 2 * DRAG_CARD_PADDING).clamp(40, 320);
+        let width = (text_width + 2 * DRAG_CARD_PADDING + badge_size + badge_gap).clamp(64, 340);
         let height = DRAG_CARD_HEIGHT;
         let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rounded_rect(
@@ -2352,12 +2367,43 @@ impl App {
             DRAG_CARD_RADIUS,
             colour(theme.hairline),
         );
+        let badge_x = DRAG_CARD_PADDING;
+        let badge_y = (height - badge_size) / 2;
+        let badge_bg = if is_move {
+            theme.card_hover()
+        } else {
+            theme.accent
+        };
+        let badge_fg = if is_move {
+            theme.text
+        } else {
+            aurora_common::on_accent([theme.accent[0], theme.accent[1], theme.accent[2]])
+        };
+        canvas.fill_rounded_rect(
+            badge_x as f32,
+            badge_y as f32,
+            badge_size as f32,
+            badge_size as f32,
+            (badge_size / 2) as f32,
+            colour(badge_bg),
+        );
+        let bw = self.text.measure_styled(badge, badge_style).ceil() as i32;
+        self.text.draw_styled(
+            &mut canvas,
+            badge,
+            badge_x + (badge_size - bw) / 2,
+            badge_y + (badge_size - 14) / 2,
+            badge_size as f32,
+            badge_style,
+            colour(badge_fg),
+        );
+        let text_x = badge_x + badge_size + badge_gap;
         self.text.draw_styled(
             &mut canvas,
             label,
-            DRAG_CARD_PADDING,
+            text_x,
             (height - 16) / 2,
-            (width - 2 * DRAG_CARD_PADDING) as f32,
+            (width - text_x - DRAG_CARD_PADDING).max(1) as f32,
             style,
             colour(theme.text),
         );
@@ -4659,6 +4705,54 @@ fn copy_drop_sources(sources: Vec<PathBuf>, destination: &Path) -> ops::Report {
     report
 }
 
+/// Move verified Desktop items when they share the destination volume, falling
+/// back to copy for cross-volume, read-only, or non-desktop paths.
+fn move_or_copy_desktop_sources(sources: Vec<PathBuf>, destination: &Path) -> ops::Report {
+    use std::os::unix::fs::MetadataExt;
+    let dest_dev = fs::metadata(destination).ok().map(|m| m.dev());
+    let desktop_dir =
+        aurora_apps::desktop_dir().and_then(|d| fs::canonicalize(&d).ok().or(Some(d)));
+    let mut to_move = Vec::new();
+    let mut to_copy = Vec::new();
+    let mut refused = Vec::new();
+    for source in sources {
+        if destination.starts_with(&source) {
+            refused.push((source, "cannot move a folder into itself".to_string()));
+            continue;
+        }
+        let same_dev =
+            dest_dev.is_some() && source.symlink_metadata().ok().map(|m| m.dev()) == dest_dev;
+        let from_desktop = desktop_dir.as_ref().is_some_and(|desk| {
+            source
+                .parent()
+                .and_then(|p| fs::canonicalize(p).ok())
+                .is_some_and(|p| p == *desk)
+        });
+        if same_dev && from_desktop {
+            to_move.push(source);
+        } else {
+            to_copy.push(source);
+        }
+    }
+    let mut report = ops::Report::default();
+    if !to_move.is_empty() {
+        let moved = ops::move_into(&to_move, destination);
+        report.done.extend(moved.done);
+        report.failed.extend(moved.failed);
+        report.message = moved.message;
+    }
+    if !to_copy.is_empty() {
+        let copied = copy_drop_sources(to_copy, destination);
+        report.done.extend(copied.done);
+        report.failed.extend(copied.failed);
+        if report.message.is_empty() {
+            report.message = copied.message;
+        }
+    }
+    report.failed.extend(refused);
+    report
+}
+
 /// The paths a drop payload names.
 ///
 /// `text/uri-list` is one URI per line (RFC 2483); `text/plain` is a fallback
@@ -6239,6 +6333,26 @@ impl AuroraApp for App {
             if let Some(drag) = &mut self.drag {
                 drag.desktop.send(fd, &drag.paths);
             }
+        } else if mime == ops::drop::PORTAL_FILETRANSFER {
+            // UF43: never export files through the document portal on hover.
+            let Some(drag) = &self.drag else {
+                return;
+            };
+            if !drag.desktop.dropped {
+                self.dnd_log("refuse-hover-portal-filetransfer");
+                return;
+            }
+            let paths = drag.paths.clone();
+            self.dnd_log(&format!("send {mime} count={}", paths.len()));
+            ops::drop::send(fd, move || {
+                match aurora_common::filetransfer::export_portal_file_transfer(&paths) {
+                    Ok(key) => key,
+                    Err(err) => {
+                        eprintln!("files portal filetransfer failed: {err:#}");
+                        String::new()
+                    }
+                }
+            });
         } else if let Some(payload) = self.drag_payload(mime) {
             self.dnd_log(&format!("send {mime} {}", payload.len()));
             ops::drop::send(fd, move || payload);
@@ -6257,9 +6371,16 @@ impl AuroraApp for App {
                 self.dnd_log("drop-performed");
             }
             DragSourceEvent::Finished => {
-                self.needs_reload |= self.drag.as_ref().is_some_and(|d| d.desktop.sent);
+                let vanished = self.drag.as_ref().is_some_and(|d| {
+                    d.desktop.sent || d.paths.iter().any(|p| p.symlink_metadata().is_err())
+                });
+                self.needs_reload |= vanished;
                 self.dnd_log("finished");
                 self.finish_external_drag();
+                if self.needs_reload {
+                    self.needs_reload = false;
+                    self.reload();
+                }
                 ctx.request_redraw();
             }
             DragSourceEvent::Cancelled => {
@@ -6270,6 +6391,13 @@ impl AuroraApp for App {
             DragSourceEvent::Action(action) => {
                 if let Some(drag) = &mut self.drag {
                     drag.desktop.move_selected = action == aurora_ui::app::AppDndAction::Move;
+                }
+                if let Some(label) = self.drag_label() {
+                    let surface = self.build_drag_icon(&label, action);
+                    ctx.update_drag_icon(DragIcon {
+                        surface,
+                        offset: DRAG_ICON_OFFSET,
+                    });
                 }
                 self.dnd_log(&format!("source-action {action:?}"));
             }

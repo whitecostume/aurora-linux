@@ -184,6 +184,22 @@ impl DocStore {
     /// Publish `source` to `app_id` and return the file name the sandbox sees
     /// under `/app/home/portal`.
     pub fn share(&self, app_id: &str, source: &Path) -> Result<OsString> {
+        self.share_with_access(app_id, source, true)
+    }
+
+    /// Publish `source` to `app_id` read-only (used for drag-and-drop drops
+    /// into sandboxed applications so dropping a file grants read access
+    /// without silent host write access).
+    pub fn share_readonly(&self, app_id: &str, source: &Path) -> Result<OsString> {
+        self.share_with_access(app_id, source, false)
+    }
+
+    fn share_with_access(
+        &self,
+        app_id: &str,
+        source: &Path,
+        allow_write: bool,
+    ) -> Result<OsString> {
         let app = AppId::parse(app_id)?;
         let app = app.as_str().to_string();
         let source = source
@@ -195,32 +211,42 @@ impl DocStore {
             bail!("document is not a regular file");
         }
 
-        // Prefer a read-write descriptor so edits are written through. Files
-        // the user may only read stay readable, and write opens are refused
-        // later in `open`. O_NOFOLLOW makes the final resolution explicit even
-        // though the path was canonicalized above.
+        // Prefer a read-write descriptor when `allow_write` is true so edits
+        // are written through. Read-only shares and files the user may only
+        // read stay readable, and write opens are refused later in `open`.
+        // O_NOFOLLOW makes the final resolution explicit even though the path
+        // was canonicalized above.
         let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        let (file, writable) = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(flags)
-            .open(&source)
-        {
-            Ok(file) => (file, true),
-            Err(err)
-                if err.kind() == io::ErrorKind::PermissionDenied
-                    || err.raw_os_error() == Some(libc::EROFS) =>
+        let (file, writable) = if allow_write {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(flags)
+                .open(&source)
             {
-                let file = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(flags)
-                    .open(&source)
-                    .with_context(|| format!("opening {}", source.display()))?;
-                (file, false)
+                Ok(file) => (file, true),
+                Err(err)
+                    if err.kind() == io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(libc::EROFS) =>
+                {
+                    let file = OpenOptions::new()
+                        .read(true)
+                        .custom_flags(flags)
+                        .open(&source)
+                        .with_context(|| format!("opening {}", source.display()))?;
+                    (file, false)
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| format!("opening {}", source.display()));
+                }
             }
-            Err(err) => {
-                return Err(err).with_context(|| format!("opening {}", source.display()));
-            }
+        } else {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(flags)
+                .open(&source)
+                .with_context(|| format!("opening {}", source.display()))?;
+            (file, false)
         };
         let metadata = file.metadata().context("reading document metadata")?;
         if !metadata.is_file() {
@@ -232,6 +258,24 @@ impl DocStore {
             .map(sanitize_name)
             .unwrap_or_else(|| OsString::from("file"));
         self.insert_shared(&app, file, writable, dev, file_ino, base)
+    }
+
+    /// Publish an already-opened regular file descriptor read-only to `app_id`.
+    pub fn share_fd_readonly(
+        &self,
+        app_id: &str,
+        file: File,
+        display_name: &OsStr,
+    ) -> Result<OsString> {
+        let app = AppId::parse(app_id)?;
+        let app = app.as_str().to_string();
+        let metadata = file.metadata().context("reading document metadata")?;
+        if !metadata.is_file() {
+            bail!("document is not a regular file");
+        }
+        let (dev, file_ino) = (metadata.dev(), metadata.ino());
+        let base = sanitize_name(display_name);
+        self.insert_shared(&app, file, false, dev, file_ino, base)
     }
 
     /// Create (or truncate) a host file chosen through SaveFile and publish it

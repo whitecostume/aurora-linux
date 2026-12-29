@@ -1,5 +1,6 @@
 //! Pointer, keyboard, touch, touchpad gestures, grabs, IME and clipboard/DnD.
 
+pub(crate) mod dnd;
 mod pointer_focus;
 mod scroll;
 mod touchpad_gesture;
@@ -535,139 +536,6 @@ impl DataControlHandler for App {
     }
 }
 
-impl App {
-    /// Abandon the client drag in progress.
-    ///
-    /// Smithay 0.7 exposes no cancel entry point on `ClientDndGrabHandler`:
-    /// a drag grab ends through a button release. Moving the pointer off
-    /// every surface first clears the DnDGrab's offer, so the teardown below
-    /// takes the unvalidated path — the target receives `leave` and no
-    /// `drop`, and the source receives `wl_data_source.cancelled`.
-    pub(super) fn cancel_dnd(&mut self) {
-        if !self.dnd_active {
-            return;
-        }
-        let serial = self.next_serial();
-        let time = self.now_ms();
-        let location = self.pointer_location;
-        let pointer = self.pointer.clone();
-        pointer.motion(
-            self,
-            None,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
-        pointer.unset_grab(self, serial, time);
-        self.pointer_focus_pending = false;
-        self.pointer_entered_ids.clear();
-        self.dnd_source = None;
-        self.dnd_icon = None;
-        self.dnd_active = false;
-        self.dnd_needs_focus = false;
-        self.dnd_focus_target = None;
-        self.note_scene_change();
-        info!("drag and drop cancelled");
-    }
-
-    /// A source that disconnects mid-drag leaves Smithay's grab holding a
-    /// dead resource; tear it down before the next motion dereferences it.
-    pub(super) fn poll_dnd_source(&mut self) {
-        if self.dnd_active
-            && self
-                .dnd_source
-                .as_ref()
-                .is_some_and(|source| !source.is_alive())
-        {
-            debug!("the drag source disconnected; cancelling the drag");
-            self.cancel_dnd();
-        }
-    }
-}
-
-impl DataDeviceHandler for App {
-    fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
-    }
-
-    /// Choose the drag action.
-    ///
-    /// The design defines no drop-action menu, so a negotiation that would
-    /// end in `ask` resolves to copy instead: a drag that leaves its source
-    /// window must not delete anything by accident. Move survives when the
-    /// source offers nothing else, which keeps a Move-only foreign client
-    /// usable.
-    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
-        let preferred = if preferred == DndAction::Ask {
-            DndAction::empty()
-        } else {
-            preferred
-        };
-        if !preferred.is_empty() && available.contains(preferred) {
-            return preferred;
-        }
-        if available.contains(DndAction::Copy) {
-            return DndAction::Copy;
-        }
-        if available.contains(DndAction::Move) {
-            return DndAction::Move;
-        }
-        if available.contains(DndAction::Ask) {
-            return DndAction::Ask;
-        }
-        DndAction::empty()
-    }
-}
-
-impl ClientDndGrabHandler for App {
-    fn started(
-        &mut self,
-        source: Option<WlDataSource>,
-        icon: Option<WlSurface>,
-        _seat: Seat<Self>,
-    ) {
-        // A client drag replaces any leftover state; the seat allows only one
-        // pointer grab, so a second `started` cannot race the first.
-        self.dnd_source = source;
-        self.dnd_icon = icon;
-        self.dnd_active = true;
-        // The grab is installed after this callback returns; `frame_demand`
-        // replays the pointer position once it exists.
-        self.dnd_needs_focus = true;
-        self.dnd_focus_target = None;
-        self.dnd_icon_logged = false;
-        self.note_scene_change();
-        info!(icon = self.dnd_icon.is_some(), "drag and drop started");
-    }
-
-    fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
-        self.dnd_source = None;
-        self.dnd_icon = None;
-        self.dnd_active = false;
-        self.dnd_needs_focus = false;
-        self.note_scene_change();
-        if validated && let Some(target) = target.as_ref() {
-            // Dropping onto a window activates it, the same way clicking it
-            // would. Defer it: this callback runs inside `DnDGrab::drop`,
-            // while Smithay holds a `RefCell` borrow of the seat data that
-            // `set_data_device_focus` would need mutably.
-            self.dnd_focus_target = Some(target.clone());
-        }
-        info!(
-            validated,
-            target = ?target.as_ref().map(|surface| surface.id()),
-            "drag and drop ended"
-        );
-    }
-}
-
-impl ServerDndGrabHandler for App {
-    fn send(&mut self, _mime_type: String, _fd: std::os::unix::io::OwnedFd, _seat: Seat<Self>) {}
-}
-
 impl SeatHandler for App {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
@@ -754,6 +622,7 @@ impl App {
             }
         }
         self.update_dock_edge(location);
+        let mut x11_dnd_target: Option<u32> = None;
         let focus = if let Some((surface, origin, _)) = self.layer_hit(location) {
             Some((surface, origin.to_f64()))
         } else if let Some(focus) = self.x11_popup_hit_test(location).and_then(|index| {
@@ -768,9 +637,14 @@ impl App {
             Some(focus)
         } else if let Some(index) = self.x11_hit_test(location) {
             let window = self.windows[index].x11();
-            self.x11_resize_edges(index, location)
-                .is_none()
-                .then(|| (window.surface.clone(), window.geometry.loc.to_f64()))
+            if self.dnd_active && self.dnd_source.is_some() {
+                x11_dnd_target = Some(window.x11.window_id());
+                None
+            } else {
+                self.x11_resize_edges(index, location)
+                    .is_none()
+                    .then(|| (window.surface.clone(), window.geometry.loc.to_f64()))
+            }
         } else if let Some(focus) = self.xdg_popup_hit(location) {
             Some(focus)
         } else {
@@ -782,6 +656,11 @@ impl App {
                 _ => None,
             }
         };
+
+        self.route_dnd_motion_to_x11(x11_dnd_target, location, time);
+        if self.dnd_active {
+            self.update_dnd_hover_surface(focus.as_ref().map(|(s, _)| s));
+        }
 
         self.deliver_pointer_motion(focus, location, time, true)
     }
@@ -1463,6 +1342,10 @@ impl App {
         }
 
         if self.dnd_active {
+            // If releasing over an accepting X11 XDND target, hand the Wayland
+            // source off to the X11 XDND bridge before releasing the grab so
+            // ServerDnDGrab does not cancel the source.
+            self.prepare_x11_dnd_release(state, time);
             // The drag grab owns the pointer until the release. Handling a
             // stray press as a new click would replace the grab and strand
             // the source.
@@ -1478,6 +1361,7 @@ impl App {
                 },
             );
             pointer.frame(self);
+            self.finish_x11_dnd_release();
             return;
         }
 

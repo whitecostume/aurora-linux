@@ -781,6 +781,24 @@ settings-i18n:
 dnd:
     ./scripts/test-dnd.sh
 
+# UF42: Dock trash & Dock app icon drop targets (hover ring, 400 ms raise,
+# safe trash validation, icon state switch, and app launch).
+dnd-dock:
+    ./scripts/test-dnd-dock.sh
+
+# UF43: Sandboxed third-party drag-and-drop via FileTransfer portal and
+# aurora-portal FUSE /app/home/portal/ (zero hover leak + audit chain).
+dnd-sandbox:
+    ./scripts/test-dnd-sandbox.sh
+
+# UF44: Bidirectional Wayland <-> XWayland (XDND v5) drag-and-drop bridge.
+dnd-xwayland:
+    ./scripts/test-dnd-xwayland.sh
+
+# UF45: Comprehensive 6-path cross-application drag-and-drop matrix.
+dnd-matrix:
+    ./scripts/test-dnd-matrix.sh
+
 # MPRIS media card: empty/playing/paused, transport buttons, lock card.
 mpris:
     ./scripts/test-mpris.sh

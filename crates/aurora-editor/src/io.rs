@@ -273,11 +273,22 @@ impl App {
         } else {
             payload.text.lines().map(PathBuf::from).collect()
         };
-        for path in paths.into_iter().filter(|p| p.is_file()) {
-            let same = self.tab().path.as_ref() == Some(&resolve(&path));
-            self.open(&path);
-            if self.error.is_none() {
-                self.drop_log(if same { "same" } else { "open" }, &path)
+        for path in paths {
+            if path.is_dir() {
+                let root = resolve(&path);
+                self.root = root.clone();
+                self.expanded.clear();
+                self.side = true;
+                self.home = false;
+                self.error = None;
+                self.refresh_tree();
+                self.drop_log("dir", &root);
+            } else if path.is_file() {
+                let same = self.tab().path.as_ref() == Some(&resolve(&path));
+                self.open(&path);
+                if self.error.is_none() {
+                    self.drop_log(if same { "same" } else { "open" }, &path)
+                }
             }
         }
     }
@@ -406,5 +417,28 @@ mod tests {
             parse_uri_list("file:///home/u/%E6%96%87.txt"),
             [PathBuf::from("/home/u/文.txt")]
         );
+    }
+
+    #[test]
+    fn dropping_a_directory_switches_project_root_and_shows_sidebar() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("my-project");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("README.md"), "hello").unwrap();
+        let mut app = App::new(&aurora_common::settings::Settings::default(), None);
+        app.side = false;
+        let uri = format!("file://{}\r\n", project.display());
+        app.apply_drop(aurora_ui::app::DropPayload {
+            uri_list: true,
+            mime: "text/uri-list".into(),
+            text: uri,
+            action: aurora_ui::app::AppDndAction::Copy,
+            x: 120.0,
+            y: 120.0,
+        });
+        assert_eq!(app.root, resolve(&project));
+        assert!(app.side);
+        assert!(!app.home);
+        assert!(app.tree.iter().any(|row| row.name == "README.md"));
     }
 }

@@ -24,5 +24,6 @@ zbus = { workspace = true, optional = true }
 profiling = ["dep:tracy-client"]
 account-client = ["dep:zbus"]
 logind = ["dep:zbus"]
+portal-filetransfer = ["dep:zbus"]
 development-image = []
 studio-wallpaper = ["dep:image", "image/webp"]

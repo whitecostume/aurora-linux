@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 /// Files can rename its own selection on a verified desktop drop. Other
 /// clients only exchange standard URI lists and never authorize a rename.
 pub const DESKTOP_TRANSFER: &str = "application/x-aurora-desktop-transfer";
+pub const PORTAL_FILETRANSFER: &str = "application/vnd.portal.filetransfer";
 pub const URI_LIST: &str = "text/uri-list";
 pub const MAX_BYTES: u64 = 256 * 1024;
 
@@ -251,6 +252,104 @@ fn stage_copy(source: &Path, destination: &Path, target: &Path) -> io::Result<()
     rename_without_replacing(&payload, target)
 }
 
+/// System roots that must never be moved to the user's trash via drag-and-drop.
+const PROTECTED_SYSTEM_ROOTS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/sbin", "/sys", "/usr",
+    "/var",
+];
+
+fn is_protected_system_path(path: &Path) -> bool {
+    if path == Path::new("/") {
+        return true;
+    }
+    if PROTECTED_SYSTEM_ROOTS
+        .iter()
+        .any(|root| path == Path::new(root) || path.starts_with(root))
+    {
+        return true;
+    }
+    if path == Path::new("/run") || (path.starts_with("/run") && !path.starts_with("/run/media")) {
+        return true;
+    }
+    false
+}
+
+/// Validate a local path dropped onto the Dock trash before moving it.
+///
+/// Rejects relative paths, `..` traversal, filesystem/system roots, the user's
+/// home directory itself, anything already inside the trash, mount points, and
+/// symlinked parent directories whose canonical target escapes into a protected
+/// root or trash directory. Trashing a symlink itself is allowed — `ops::trash`
+/// moves the symlink entry without following its target.
+pub fn validate_trash_target(path: &Path) -> io::Result<()> {
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid trash drop path",
+        ));
+    }
+    if is_protected_system_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to trash a protected system path",
+        ));
+    }
+    // Check existence without dereferencing a symlink target.
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() && !meta.is_dir() && !meta.is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot trash special file",
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
+    let canonical_parent = fs::canonicalize(parent)?;
+    if is_protected_system_path(&canonical_parent) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to trash a path inside a protected system directory",
+        ));
+    }
+    let normalized = canonical_parent.join(path.file_name().unwrap());
+    if is_protected_system_path(&normalized) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to trash a protected system path",
+        ));
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|p| fs::canonicalize(&p).ok().or(Some(p)))
+        && normalized == home
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to trash home directory",
+        ));
+    }
+    if let Some(trash) = super::trash_dir() {
+        let trash_canon = fs::canonicalize(&trash).unwrap_or(trash);
+        if normalized == trash_canon
+            || normalized.starts_with(&trash_canon)
+            || canonical_parent.starts_with(&trash_canon)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path is already inside the trash",
+            ));
+        }
+    }
+    reject_mounts(&normalized)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +430,35 @@ mod tests {
             b"read only"
         );
         assert!(a.exists());
+    }
+
+    #[test]
+    fn validate_trash_target_blocks_escapes_and_allows_safe_files_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("safe.txt");
+        fs::write(&file, b"ok").unwrap();
+        assert!(validate_trash_target(&file).is_ok());
+
+        // Symlink inside a safe dir pointing at /etc/passwd: trashing moves
+        // the symlink itself, not /etc/passwd, so validating the link succeeds.
+        let link = tmp.path().join("link-to-etc");
+        std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        assert!(validate_trash_target(&link).is_ok());
+
+        // A symlinked parent directory escaping into /etc must be rejected.
+        let escape_dir = tmp.path().join("etc-alias");
+        std::os::unix::fs::symlink("/etc", &escape_dir).unwrap();
+        assert!(validate_trash_target(&escape_dir.join("hosts")).is_err());
+
+        // Direct system roots, parent traversal, and relative paths fail.
+        for bad in [
+            Path::new("/"),
+            Path::new("/etc/hosts"),
+            Path::new("/usr/bin"),
+            Path::new("relative.txt"),
+            &tmp.path().join("../safe.txt"),
+        ] {
+            assert!(validate_trash_target(bad).is_err(), "{}", bad.display());
+        }
     }
 }

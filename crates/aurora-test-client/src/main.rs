@@ -1182,13 +1182,46 @@ impl DataDeviceHandler for Client {
             .as_ref()
             .and_then(|device| device.data().drag_offer())
         {
-            let has_uri = offer
-                .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
-            offer.accept_mime_type(offer.serial, has_uri.then(|| "text/uri-list".to_string()));
-            if has_uri {
+            let preferred = env::var("AURORA_TEST_DROP_MIME").ok();
+            let chosen = offer.with_mime_types(|types| {
+                if let Some(pref) = &preferred
+                    && types.iter().any(|mime| mime == pref)
+                {
+                    return Some(pref.clone());
+                }
+                if types.iter().any(|mime| mime == "text/uri-list") {
+                    Some("text/uri-list".to_string())
+                } else if types.iter().any(|mime| mime == "text/plain") {
+                    Some("text/plain".to_string())
+                } else {
+                    None
+                }
+            });
+            offer.accept_mime_type(offer.serial, chosen.clone());
+            if chosen.is_some() {
                 offer.set_actions(DndAction::Copy, DndAction::Copy);
             }
             self.log_drag("offer-enter");
+            // Security probe: attempt to read drag data during hover before any drop.
+            if env::var_os("AURORA_TEST_HOVER_PROBE").is_some()
+                && let Some(mime) = chosen
+                && let Ok(mut pipe) = offer.receive(mime)
+            {
+                let log = self.drag_log.clone();
+                std::thread::spawn(move || {
+                    use std::io::{Read as _, Write as _};
+                    let mut buf = Vec::new();
+                    let _ = (&mut pipe).take(4096).read_to_end(&mut buf);
+                    if let Some(path) = log
+                        && let Ok(mut file) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                    {
+                        let _ = writeln!(file, "hover-probe bytes={}", buf.len());
+                    }
+                });
+            }
         }
     }
 
@@ -1225,10 +1258,105 @@ impl DataDeviceHandler for Client {
             .as_ref()
             .and_then(|device| device.data().drag_offer())
         {
+            if env::var_os("AURORA_TEST_DROP_RECEIVE").is_some() {
+                let preferred = env::var("AURORA_TEST_DROP_MIME").ok();
+                let mime = offer.with_mime_types(|types| {
+                    if let Some(pref) = &preferred
+                        && types.iter().any(|m| m == pref)
+                    {
+                        return Some(pref.clone());
+                    }
+                    if types.iter().any(|m| m == "text/uri-list") {
+                        Some("text/uri-list".to_string())
+                    } else if types.iter().any(|m| m == "text/plain") {
+                        Some("text/plain".to_string())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(mime) = mime
+                    && let Ok(mut pipe) = offer.receive(mime.clone())
+                {
+                    let log = self.drag_log.clone();
+                    let read_check = env::var_os("AURORA_TEST_DROP_READ_CHECK").is_some();
+                    let forbidden = env::var_os("AURORA_TEST_FORBIDDEN_HOST_PATH");
+                    std::thread::spawn(move || {
+                        use std::io::{Read as _, Write as _};
+                        let mut buf = Vec::new();
+                        let _ = (&mut pipe).take(64 * 1024).read_to_end(&mut buf);
+                        let text = String::from_utf8_lossy(&buf).into_owned();
+                        if let Some(path) = &log
+                            && let Ok(mut file) = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(path)
+                        {
+                            let flat = text.replace('\r', "").replace('\n', "|");
+                            let _ = writeln!(file, "drop-data mime={mime} payload={flat}");
+                            if read_check {
+                                for line in text.lines() {
+                                    let line = line.trim();
+                                    if let Some(rest) = line.strip_prefix("file://") {
+                                        let decoded = percent_decode_simple(rest);
+                                        match std::fs::read_to_string(&decoded) {
+                                            Ok(contents) => {
+                                                let _ = writeln!(
+                                                    file,
+                                                    "read-ok path={decoded} content={}",
+                                                    contents.trim()
+                                                );
+                                            }
+                                            Err(err) => {
+                                                let _ = writeln!(
+                                                    file,
+                                                    "read-err path={decoded} err={err}"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(forbidden) = forbidden {
+                                let status = if std::fs::read_to_string(&forbidden).is_ok() {
+                                    "forbidden-leaked"
+                                } else {
+                                    "forbidden-blocked"
+                                };
+                                let _ = writeln!(file, "{status}");
+                            }
+                        }
+                        offer.finish();
+                    });
+                    self.log_drag("offer-drop");
+                    return;
+                }
+            }
             offer.finish();
         }
         self.log_drag("offer-drop");
     }
+}
+
+fn percent_decode_simple(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                char::from(bytes[i + 1]).to_digit(16),
+                char::from(bytes[i + 2]).to_digit(16),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 impl DataOfferHandler for Client {

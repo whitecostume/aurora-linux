@@ -209,10 +209,12 @@ impl AppConfig {
 /// Completed drag-and-drop payload received via `wl_data_device`.
 #[derive(Clone, Debug)]
 pub struct DropPayload {
-    /// True when the accepted MIME type was `text/uri-list`; false for `text/plain`.
+    /// True when the accepted MIME type was `text/uri-list` or `DESKTOP_TRANSFER`;
+    /// false for `text/plain`.
     pub uri_list: bool,
     pub mime: String,
     pub text: String,
+    pub action: DndAction,
     pub x: f64,
     pub y: f64,
 }
@@ -278,6 +280,7 @@ pub struct AppContext<'a> {
     pending_paste: &'a mut bool,
     has_drag_source: bool,
     pending_start_drag: &'a mut Option<OutgoingDrag>,
+    pending_update_drag_icon: &'a mut Option<DragIcon>,
     pending_clear_drag: &'a mut bool,
 }
 
@@ -551,8 +554,13 @@ impl<'a> AppContext<'a> {
         *self.pending_start_drag = Some(drag);
     }
 
+    pub fn update_drag_icon(&mut self, icon: DragIcon) {
+        *self.pending_update_drag_icon = Some(icon);
+    }
+
     pub fn clear_drag_source(&mut self) {
         *self.pending_start_drag = None;
+        *self.pending_update_drag_icon = None;
         *self.pending_clear_drag = true;
     }
 }
@@ -768,6 +776,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         drop_pos: (0.0, 0.0),
         drop_active: false,
         drop_mime: None,
+        drop_action: DndAction::Copy,
         drag_source: None,
         drag_icon: None,
         drag_icon_buffer: None,
@@ -790,6 +799,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         pending_copy: None,
         pending_paste: false,
         pending_start_drag: None,
+        pending_update_drag_icon: None,
         pending_clear_drag: false,
     };
 
@@ -925,6 +935,7 @@ struct Runner<A: AuroraApp> {
     drop_pos: (f64, f64),
     drop_active: bool,
     drop_mime: Option<&'static str>,
+    drop_action: DndAction,
     drag_source: Option<DragSource>,
     drag_icon: Option<WlSurface>,
     drag_icon_buffer: Option<ShmBuffer>,
@@ -947,6 +958,7 @@ struct Runner<A: AuroraApp> {
     pending_copy: Option<(String, Option<u32>)>,
     pending_paste: bool,
     pending_start_drag: Option<OutgoingDrag>,
+    pending_update_drag_icon: Option<DragIcon>,
     pending_clear_drag: bool,
 }
 
@@ -972,6 +984,7 @@ impl<A: AuroraApp> Runner<A> {
             pending_paste: &mut self.pending_paste,
             has_drag_source: self.drag_source.is_some(),
             pending_start_drag: &mut self.pending_start_drag,
+            pending_update_drag_icon: &mut self.pending_update_drag_icon,
             pending_clear_drag: &mut self.pending_clear_drag,
         };
         f(&mut self.app, &mut ctx)
@@ -1042,6 +1055,28 @@ impl<A: AuroraApp> Runner<A> {
             let _ = self.connection.flush();
             self.drag_source = Some(source);
             self.drag_icon = icon;
+        }
+        if let Some(icon) = self.pending_update_drag_icon.take()
+            && let Some(surface) = self.drag_icon.as_ref()
+        {
+            let width = icon.surface.width.max(1);
+            let height = icon.surface.height.max(1);
+            let stride = width * 4;
+            let pool = self.drag_icon_pool.get_or_insert_with(|| {
+                SlotPool::new((stride * height).max(320 * 48 * 4) as usize, &self.shm)
+                    .expect("drag icon shm pool")
+            });
+            if let Ok((buffer, shm_canvas)) =
+                pool.create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+                && icon.surface.write_argb8888(shm_canvas).is_ok()
+                && buffer.attach_to(surface).is_ok()
+            {
+                surface.offset(icon.offset.0, icon.offset.1);
+                surface.damage_buffer(0, 0, width, height);
+                surface.commit();
+                self.drag_icon_buffer = Some(buffer);
+                let _ = self.connection.flush();
+            }
         }
     }
 
@@ -1648,7 +1683,9 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
         let accepted = self.with_ctx(|app, ctx| app.on_drag_accept(ctx, mime, x, y));
         let chosen = accepted.then_some(mime).flatten();
         offer.accept_mime_type(offer.serial, chosen.map(str::to_string));
-        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        let (allowed, preferred) = drop_actions_for_mime(chosen, self.modifiers.ctrl);
+        offer.set_actions(allowed, preferred);
+        self.drop_action = preferred;
         self.drop_mime = mime;
         self.drop_active = chosen.is_some();
         let active = self.drop_active;
@@ -1683,7 +1720,9 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
                 .and_then(|d| d.data().drag_offer())
             {
                 offer.accept_mime_type(offer.serial, accepted.then(|| mime.to_string()));
-                offer.set_actions(DndAction::Copy, DndAction::Copy);
+                let (allowed, preferred) =
+                    drop_actions_for_mime(accepted.then_some(mime), self.modifiers.ctrl);
+                offer.set_actions(allowed, preferred);
             }
             self.drop_active = accepted;
         }
@@ -1754,9 +1793,35 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
             offer.finish();
             return;
         };
-        let uri_list = mime == "text/uri-list";
+        let uri_list = mime == "text/uri-list" || mime == DESKTOP_TRANSFER_MIME;
+        let action = self.drop_action;
         let mime_owned = mime.to_string();
-        if let Ok(mut pipe) = offer.receive(mime_owned.clone()) {
+        if mime == DESKTOP_TRANSFER_MIME {
+            use std::os::{fd::AsFd, unix::net::UnixStream};
+            if let Ok((mut read, write)) = UnixStream::pair() {
+                offer.inner().receive(mime_owned.clone(), write.as_fd());
+                drop(write);
+                let tx = self.drop_tx.clone();
+                std::thread::spawn(move || {
+                    let _ = read.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let _ = (&mut read).take(256 * 1024).read_to_end(&mut buf);
+                    if let Ok(text) = String::from_utf8(buf) {
+                        let _ = tx.send(DropPayload {
+                            uri_list,
+                            mime: mime_owned,
+                            text,
+                            action,
+                            x,
+                            y,
+                        });
+                    }
+                    offer.finish();
+                });
+            } else {
+                offer.finish();
+            }
+        } else if let Ok(mut pipe) = offer.receive(mime_owned.clone()) {
             let tx = self.drop_tx.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -1766,6 +1831,7 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
                         uri_list,
                         mime: mime_owned,
                         text,
+                        action,
                         x,
                         y,
                     });
@@ -1789,9 +1855,28 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
     }
 }
 
+const DESKTOP_TRANSFER_MIME: &str = "application/x-aurora-desktop-transfer";
+
+fn drop_actions_for_mime(mime: Option<&str>, ctrl: bool) -> (DndAction, DndAction) {
+    match mime {
+        Some(DESKTOP_TRANSFER_MIME) => {
+            let preferred = if ctrl {
+                DndAction::Copy
+            } else {
+                DndAction::Move
+            };
+            (DndAction::Copy | DndAction::Move, preferred)
+        }
+        Some(_) => (DndAction::Copy, DndAction::Copy),
+        None => (DndAction::empty(), DndAction::empty()),
+    }
+}
+
 fn pick_drop_mime(offer: &DragOffer) -> Option<&'static str> {
     offer.with_mime_types(|types| {
-        if types.iter().any(|m| m == "text/uri-list") {
+        if types.iter().any(|m| m == DESKTOP_TRANSFER_MIME) {
+            Some(DESKTOP_TRANSFER_MIME)
+        } else if types.iter().any(|m| m == "text/uri-list") {
             Some("text/uri-list")
         } else if types.iter().any(|m| m == "text/plain;charset=utf-8") {
             Some("text/plain;charset=utf-8")
@@ -1823,7 +1908,8 @@ impl<A: AuroraApp> DataOfferHandler for Runner<A> {
         };
         if let Some(mime) = mime {
             offer.accept_mime_type(offer.serial, Some(mime.to_string()));
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
+            let (allowed, preferred) = drop_actions_for_mime(Some(mime), self.modifiers.ctrl);
+            offer.set_actions(allowed, preferred);
         }
     }
     fn selected_action(
@@ -1831,8 +1917,11 @@ impl<A: AuroraApp> DataOfferHandler for Runner<A> {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &mut DragOffer,
-        _: DndAction,
+        action: DndAction,
     ) {
+        if !action.is_empty() {
+            self.drop_action = action;
+        }
     }
 }
 

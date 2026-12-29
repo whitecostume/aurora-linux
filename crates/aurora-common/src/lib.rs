@@ -7,6 +7,8 @@ pub mod account_management;
 pub mod accounts;
 pub mod backlight;
 pub mod calendar;
+#[cfg(feature = "portal-filetransfer")]
+pub mod filetransfer;
 pub mod i18n;
 pub mod ipc;
 pub mod notifications;

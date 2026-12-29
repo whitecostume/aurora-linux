@@ -1083,6 +1083,8 @@ impl Shell {
 #[derive(Default)]
 pub(super) struct Motion {
     cells: Vec<(DockAction, DockSpring, DockSpring)>,
+    drop_target: Option<DockAction>,
+    drop_springs: Vec<(DockAction, DockSpring)>,
     launch_hops: Vec<(String, Spring)>,
     pub(super) launching: Option<(String, Instant)>,
     last_step: Option<Instant>,
@@ -1138,11 +1140,37 @@ impl DockSpring {
 struct CellMotion {
     hover: f32,
     press: f32,
+    drop: f32,
+    drop_active: bool,
     launch: Option<f32>,
     launch_bounce: f32,
 }
 
 impl Motion {
+    pub(super) fn set_drop_target(&mut self, action: Option<DockAction>, reduce: bool) -> bool {
+        if self.drop_target == action {
+            return false;
+        }
+        let now = Instant::now();
+        self.advance_to(now, reduce);
+        self.drop_target = action;
+        if let Some(a) = action
+            && !self.drop_springs.iter().any(|(existing, _)| *existing == a)
+        {
+            self.drop_springs.push((
+                a,
+                DockSpring {
+                    spring: Spring::new(SpringConfig::BOUNCY, 0.0),
+                    target: false,
+                },
+            ));
+        }
+        for (a, s) in &mut self.drop_springs {
+            s.set_target(action == Some(*a), reduce);
+        }
+        true
+    }
+
     pub(super) fn target(&mut self, action: Option<DockAction>, press: bool, reduce: bool) {
         let now = Instant::now();
         self.advance_to(now, reduce);
@@ -1191,6 +1219,12 @@ impl Motion {
             h.step(dt, reduce);
             p.step(dt, reduce);
         }
+        for (_, d) in &mut self.drop_springs {
+            d.step(dt, reduce);
+        }
+        self.drop_springs.retain(|(a, d)| {
+            self.drop_target == Some(*a) || !d.is_settled() || d.spring.position() > 0.001
+        });
         for (_, hop) in &mut self.launch_hops {
             if reduce {
                 hop.snap_to(0.0);
@@ -1210,6 +1244,7 @@ impl Motion {
                 .cells
                 .iter()
                 .any(|(_, h, p)| !h.is_settled() || !p.is_settled())
+            || self.drop_springs.iter().any(|(_, d)| !d.is_settled())
     }
 
     fn sample(&mut self, action: DockAction, id: &str, now: Instant, reduce: bool) -> CellMotion {
@@ -1221,6 +1256,12 @@ impl Motion {
             .map_or((0., 0.), |(_, h, p)| {
                 (h.spring.position(), p.spring.position())
             });
+        let drop = self
+            .drop_springs
+            .iter()
+            .find(|(a, _)| *a == action)
+            .map_or(0.0, |(_, d)| d.spring.position().max(0.0));
+        let drop_active = self.drop_target == Some(action);
         let launch = self
             .launching
             .as_ref()
@@ -1247,6 +1288,8 @@ impl Motion {
         CellMotion {
             hover,
             press,
+            drop,
+            drop_active,
             launch,
             launch_bounce,
         }
@@ -1270,6 +1313,7 @@ fn push_dock_cell(
 ) {
     let mut cell_node = SceneNode::new(ids.next(), region_rect(cell.region));
     cell_node.interactive = true;
+    let is_trash = semantic_label == "dock.trash";
     cell_node.semantics = Some(Semantics {
         role: "button".into(),
         label: semantic_label,
@@ -1279,7 +1323,18 @@ fn push_dock_cell(
     let r = layout.ratio;
     cell_node.radius = 12. * r;
     cell_node.opacity = (1. - 0.16 * motion.press.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    if focused {
+    if motion.drop_active || motion.drop > 0.02 {
+        let strength = if theme.reduce_motion && motion.drop_active {
+            1.0
+        } else {
+            motion.drop.clamp(0.0, 1.0)
+        };
+        cell_node.fill = Some(Fill::Solid(scale_alpha(
+            theme.accent_soft,
+            strength.max(0.35),
+        )));
+        cell_node.stroke = Some(Stroke::new(scale_alpha(theme.accent, strength), 2.0));
+    } else if focused {
         cell_node.fill = Some(Fill::LinearGradient {
             angle_deg: 145.,
             stops: vec![
@@ -1299,14 +1354,22 @@ fn push_dock_cell(
     let lift = if theme.reduce_motion {
         0.
     } else {
-        motion.hover
+        motion.hover.max(motion.drop)
+    };
+    let drop_scale = if theme.reduce_motion {
+        0.
+    } else if is_trash {
+        0.14 * motion.drop
+    } else {
+        0.10 * motion.drop
     };
     let zoom = if theme.reduce_motion {
         1.
     } else {
         (1. + 0.06 * lift * (1. - motion.press.clamp(0.0, 1.0)) - 0.08 * motion.press
-            + 0.04 * motion.launch_bounce)
-            .clamp(0.85, 1.15)
+            + 0.04 * motion.launch_bounce
+            + drop_scale)
+            .clamp(0.85, 1.22)
     };
     let size = (cell.icon.width * f64::from(zoom)).round().max(1.) as i32;
     let inset = (cell.icon.width - f64::from(size)) / 2.;

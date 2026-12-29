@@ -540,6 +540,7 @@ dependencies = [
  "wayland-scanner",
  "wayland-server",
  "winit",
+ "x11rb",
  "zbus",
 ]
 

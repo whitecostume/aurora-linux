@@ -59,6 +59,7 @@ pub(super) fn sandboxed_client(client: &Client) -> bool {
     client
         .get_data::<ClientState>()
         .is_some_and(|state| state.app_scope.is_some() || state.security_context.is_some())
+        || crate::input::dnd::sandboxed_aurora_app_id(client).is_some()
 }
 
 pub(super) fn control_executable(stream: &UnixStream) -> Option<PathBuf> {

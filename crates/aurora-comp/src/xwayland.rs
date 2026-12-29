@@ -19,6 +19,7 @@
 //! `App` implements [`XwmHandler`] and [`XWaylandShellHandler`]; those impls
 //! live in `main.rs` next to the other protocol handlers.
 
+pub(crate) mod dnd;
 mod popups;
 
 use std::{process::Stdio, time::Duration};
@@ -113,6 +114,7 @@ impl X11State {
             // stops firing.
             self.ready = true;
         }
+        state.poll_x11_dnd();
         if !self.ready && self.started.elapsed() > Duration::from_secs(10) {
             warn!("XWayland has not become ready yet");
             self.started = std::time::Instant::now();
@@ -632,6 +634,28 @@ impl App {
                     Ok(wm) => {
                         info!(display = display_number, "X11 window manager started");
                         self.x11_wm = Some(wm);
+                        let w = self
+                            .layout
+                            .outputs
+                            .iter()
+                            .map(|o| o.position.x + o.logical_size.w)
+                            .max()
+                            .unwrap_or(1440);
+                        let h = self
+                            .layout
+                            .outputs
+                            .iter()
+                            .map(|o| o.position.y + o.logical_size.h)
+                            .max()
+                            .unwrap_or(900);
+                        match xwayland::dnd::X11DndBridge::connect(
+                            display_number,
+                            w.clamp(1, u16::MAX as i32) as u16,
+                            h.clamp(1, u16::MAX as i32) as u16,
+                        ) {
+                            Ok(bridge) => self.x11_dnd = Some(bridge),
+                            Err(err) => warn!(%err, "starting the XWayland XDND bridge failed"),
+                        }
                         xwayland::publish_session_display(display_number);
                     }
                     Err(err) => warn!(%err, "starting the X11 window manager failed"),

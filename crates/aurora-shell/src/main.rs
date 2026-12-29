@@ -586,6 +586,7 @@ fn main() -> Result<()> {
                     .as_ref()
                     .map(|(at, ..)| at.saturating_duration_since(Instant::now())),
             )
+            .chain(shell.transfer.dock_raise_delay(Instant::now()))
             .min()
             .map_or(timeout, |delay| timeout.min(delay));
         event_loop.dispatch(shell.key_repeat.timeout(timeout), &mut shell)?;
@@ -823,6 +824,7 @@ fn main() -> Result<()> {
             }
         }
         shell.tick_dock_windows(now, &qh)?;
+        shell.tick_dock_drop_raise(now);
         // Advance the fullscreen chrome fade. The target is set where the
         // compositor's FullscreenChanged arrives; this only drives the spring.
         // The input regions are not touched here: they flip when fullscreen is

@@ -71,17 +71,32 @@ grep -q 'i=2 x=1320 y=168' "$tmp/shell.log"
 cmp "$list/From Files.txt" "$desk/From Files (2).txt"
 grep -qx original "$desk/From Files.txt"
 capture_headless "$out/placed.png"
+# Desktop -> Files on the same volume defaults to Move (UF45).
+inode_desk=$(stat -c '%d:%i' "$desk/To Files.txt")
 move 1372 204; button 1; move 1350 208
 sleep .2
 move 620 500; sleep .2; move 610 490; sleep .2
 capture_headless "$out/outgoing.png"
 button 0
 wait_for_log "$list/To Files.txt" 'outgoing'
-cmp "$desk/To Files.txt" "$list/To Files.txt"
-# The second row is the writable file just copied from the desktop.
-# Move it back without replacing the original desktop file.
+[[ ! -e "$desk/To Files.txt" ]]
+[[ $(stat -c '%d:%i' "$list/To Files.txt") == "$inode_desk" ]]
+wait_for_log "$tmp/shell.log" 'files=2 visible=2'
+# Holding Ctrl while dragging Files -> Desktop forces Copy (UF45).
 sleep .3
 inode=$(stat -c '%d:%i' "$list/To Files.txt")
+move 460 305; button 1; move 490 310
+key 29 1
+move 1350 205
+sleep .2; move 1372 204; sleep .2; button 0
+key 29 0
+wait_for_log "$desk/To Files.txt" 'outgoing'
+[[ -f "$list/To Files.txt" ]]
+[[ $(stat -c '%d:%i' "$desk/To Files.txt") != "$inode" ]]
+wait_for_log "$tmp/shell.log" 'files=3 visible=3'
+# Without Ctrl, dragging Files -> Desktop on the same volume moves without
+# clobbering the existing desktop file.
+sleep .3
 move 460 305; button 1; move 490 310; move 1220 340
 sleep .2; move 1256 324; sleep .2; button 0
 wait_for_log "$desk/To Files (2).txt" 'outgoing'

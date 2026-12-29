@@ -145,6 +145,93 @@ impl Shell {
         }
     }
 
+    /// Open files dropped onto a specific Dock application icon.
+    ///
+    /// First-party apps launch with their sibling binary when present so test
+    /// harnesses without system desktop entries work identically; third-party
+    /// and desktop apps go through `aurora-open --with <id>` so sandbox rules
+    /// and Flatpak/AppImage wrappers are always enforced.
+    pub(super) fn open_paths_with_app(&mut self, app_id: &str, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let canonical = chrome::canonical_app_id(app_id);
+        match canonical {
+            "org.aurora.Editor" => {
+                Self::spawn_session_app(canonical, "aurora-editor", |command| {
+                    for path in paths {
+                        command.arg(path);
+                    }
+                });
+                return;
+            }
+            "org.aurora.Files" => {
+                let target = paths
+                    .first()
+                    .map(|p| {
+                        if p.is_dir() {
+                            p.clone()
+                        } else {
+                            p.parent().unwrap_or(p).to_path_buf()
+                        }
+                    })
+                    .unwrap_or_default();
+                Self::spawn_session_app(canonical, "aurora-files", |command| {
+                    if !target.as_os_str().is_empty() {
+                        command.env("AURORA_FILES_START", &target);
+                    }
+                });
+                return;
+            }
+            "org.aurora.Terminal" => {
+                let dir = paths
+                    .first()
+                    .map(|p| {
+                        if p.is_dir() {
+                            p.clone()
+                        } else {
+                            p.parent().unwrap_or(p).to_path_buf()
+                        }
+                    })
+                    .filter(|d| d.is_dir());
+                Self::spawn_session_app(canonical, "aurora-term", |command| {
+                    if let Some(dir) = &dir {
+                        command.current_dir(dir);
+                    }
+                });
+                return;
+            }
+            _ => {}
+        }
+        let resolved_id = self
+            .app_index(app_id)
+            .map(|idx| self.apps.entries()[idx].id.clone())
+            .unwrap_or_else(|| app_id.to_owned());
+        let program = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("aurora-open")))
+            .filter(|candidate| candidate.is_file())
+            .unwrap_or_else(|| PathBuf::from("aurora-open"));
+        for path in paths {
+            match Command::new(&program)
+                .args(["--with", &resolved_id])
+                .arg(path)
+                .spawn()
+            {
+                Ok(child) => eprintln!(
+                    "dock opened {} with {} pid={}",
+                    path.display(),
+                    resolved_id,
+                    child.id()
+                ),
+                Err(err) => {
+                    eprintln!("dock open --with {resolved_id} failed ({err}); falling back");
+                    self.open_path(path);
+                }
+            }
+        }
+    }
+
     pub(super) fn launch_desktop(&mut self, index: usize) {
         let Some(app) = self.apps.entries().get(index) else {
             return;

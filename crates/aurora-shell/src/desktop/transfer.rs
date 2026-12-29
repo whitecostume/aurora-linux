@@ -1,7 +1,16 @@
-//! Desktop drag offers belong to the Shell seat. Never read paths or change
-//! files on hover. The source and the destination can be the same surface.
+//! Desktop & Dock drag offers belong to the Shell seat.
+//!
+//! Security invariants:
+//! - Never read file contents, export portal transfers, or mutate files on hover.
+//! - The Desktop source and destination can be the same surface.
+//! - Dock Trash drops validate every path with `validate_trash_target` before
+//!   moving items into the freedesktop Trash.
+//! - `application/vnd.portal.filetransfer` and `DESKTOP_TRANSFER` payloads are
+//!   only served after `dnd_dropped`, never on hover probes.
+
 use super::*;
-use aurora_files_core::ops::drop::{self as files, MAX_BYTES, URI_LIST};
+use crate::dock_state::DockAction;
+use aurora_files_core::ops::drop::{self as files, MAX_BYTES, PORTAL_FILETRANSFER, URI_LIST};
 use smithay_client_toolkit::{
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
@@ -11,7 +20,10 @@ use smithay_client_toolkit::{
     },
     delegate_data_device,
 };
-use std::os::fd::AsFd;
+use std::os::{
+    fd::{AsFd, AsRawFd, OwnedFd},
+    unix::fs::MetadataExt,
+};
 use wayland_client::{
     globals::GlobalList,
     protocol::{
@@ -20,12 +32,64 @@ use wayland_client::{
     },
 };
 
+const DOCK_HOVER_RAISE_DELAY: Duration = Duration::from_millis(400);
+
+fn dnd_log(line: &str) {
+    if let Some(path) = std::env::var_os("AURORA_SHELL_DND_LOG")
+        && let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{line}");
+    }
+    eprintln!("shell-dnd: {line}");
+}
+
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let meta = path.symlink_metadata().ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn from_files(fd: &OwnedFd) -> bool {
+    let mut peer = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: fd remains alive and peer is a writable ucred struct.
+    let result = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if result != 0
+        || len as usize != size_of::<libc::ucred>()
+        || peer.pid <= 1
+        || peer.uid != unsafe { libc::geteuid() }
+    {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    fs::read_link(format!("/proc/{}/exe", peer.pid))
+        .is_ok_and(|actual| actual == exe.with_file_name("aurora-files"))
+}
+
 struct Source {
     drag: DragSource,
+    paths: Vec<PathBuf>,
+    identities: Vec<(u64, u64)>,
     uris: String,
     plain: String,
     icon: Option<DragIcon>,
+    action: DndAction,
     dropped: bool,
+    desktop_move_sent: bool,
 }
 
 struct DragIcon {
@@ -42,46 +106,119 @@ impl Drop for DragIcon {
 }
 
 impl DragIcon {
-    fn show(&mut self, visible: bool, settings: &Settings) {
+    fn show(
+        &mut self,
+        visible: bool,
+        action: DndAction,
+        settings: &Settings,
+        fonts: &aurora_text::TextRenderer,
+    ) {
+        use aurora_scene::{Label as SceneLabel, TextAlign};
         use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
+        let theme = Theme::from(settings);
         // Match .desk-art, leaving the entire group on the desktop while
-        // over its own surface and showing one icon over external targets.
-        let mut root = E::row()
-            .size(64., 64.)
-            .align_items(LayoutAlignItems::CENTER)
-            .justify_content(LayoutJustify::CENTER);
+        // over its own surface and showing one icon + action badge over external targets.
+        let mut root = E::box_().size(64., 64.).relative();
         if visible {
-            root = root.child(view::art_image(&self.image, self.photo));
+            root = root.child(
+                E::row()
+                    .absolute()
+                    .inset(Some(0.), Some(0.), Some(0.), Some(0.))
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .child(view::art_image(&self.image, self.photo)),
+            );
+            let badge_glyph = if action == DndAction::Move {
+                Some("→")
+            } else if action == DndAction::Copy {
+                Some("+")
+            } else {
+                None
+            };
+            if let Some(glyph) = badge_glyph {
+                let badge_bg = if action == DndAction::Copy {
+                    theme.accent
+                } else {
+                    theme.glass_strong
+                };
+                let badge_fg = if action == DndAction::Copy {
+                    aurora_common::on_accent([theme.accent[0], theme.accent[1], theme.accent[2]])
+                } else {
+                    theme.text
+                };
+                let badge_border = if action == DndAction::Copy {
+                    [255, 255, 255, 90]
+                } else {
+                    theme.accent
+                };
+                let style = TextStyle::new(11., 14., "Inter").weight(WEIGHT_STRONG);
+                let badge = E::row()
+                    .absolute()
+                    .inset(None, Some(2.), Some(2.), None)
+                    .size(18., 18.)
+                    .radius(9.)
+                    .bg(badge_bg)
+                    .border(badge_border, 1.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .child(E::label(
+                        SceneLabel::new(glyph, style)
+                            .color(badge_fg)
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                    ));
+                root = root.child(badge);
+            }
         }
-        let layout = layout_to_scene(root, 64, 64, None);
+        let layout = layout_to_scene(root, 64, 64, Some(fonts));
         self.surface.offset(-32, -32);
-        if let Err(e) = self.scene.present_node(
-            &self.surface,
-            &layout.root,
-            &Theme::from(settings),
-            None,
-            64,
-            64,
-        ) {
+        if let Err(e) =
+            self.scene
+                .present_node(&self.surface, &layout.root, &theme, Some(fonts), 64, 64)
+        {
             eprintln!("desktop drag icon: {e}");
         }
     }
 }
 
-struct Outcome {
-    dir: PathBuf,
-    placed: Vec<PathBuf>,
-    at: (i32, i32),
-    failed: bool,
-    existing: BTreeMap<String, Cell>,
+enum TransferOutcome {
+    Desktop {
+        dir: PathBuf,
+        placed: Vec<PathBuf>,
+        at: (i32, i32),
+        failed: bool,
+        existing: BTreeMap<String, Cell>,
+    },
+    DockTrash {
+        trashed: usize,
+        failed: usize,
+    },
+    DockApp {
+        app_id: String,
+        paths: Vec<PathBuf>,
+        failed: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum DropTarget {
+    Desktop,
+    Dock {
+        dock_index: usize,
+        action: Option<DockAction>,
+        hover_since: Option<Instant>,
+        raised: bool,
+    },
 }
 
 pub(crate) struct Transfer {
     manager: Option<DataDeviceManagerState>,
     device: Option<DataDevice>,
     source: Option<Source>,
+    target: Option<DropTarget>,
     pub touch: Option<WlTouch>,
-    tx: channel::Sender<Outcome>,
+    tx: channel::Sender<TransferOutcome>,
     busy: bool,
 }
 
@@ -92,20 +229,67 @@ impl Transfer {
         qh: &QueueHandle<Shell>,
     ) -> Result<Self> {
         let manager = DataDeviceManagerState::bind(globals, qh).ok();
-        let (tx, rx) = channel::channel::<Outcome>();
+        let (tx, rx) = channel::channel::<TransferOutcome>();
         let qh = qh.clone();
         events
             .handle()
             .insert_source(rx, move |event, _, shell| {
-                if let channel::Event::Msg(result) = event {
-                    shell.transfer.busy = false;
-                    if let Some(d) = shell.desktop.as_mut().filter(|d| d.dir == result.dir) {
-                        d.refresh(&shell.pacing.peers);
-                        d.place_drop(&result.placed, result.at, result.existing);
+                let channel::Event::Msg(result) = event else {
+                    return;
+                };
+                shell.transfer.busy = false;
+                match result {
+                    TransferOutcome::Desktop {
+                        dir,
+                        placed,
+                        at,
+                        failed,
+                        existing,
+                    } => {
+                        if let Some(d) = shell.desktop.as_mut().filter(|d| d.dir == dir) {
+                            d.refresh(&shell.pacing.peers);
+                            d.place_drop(&placed, at, existing);
+                        }
+                        if failed {
+                            use l10n::{Key, t};
+                            shell.show_notification(t(Key::AiDesktop), t(Key::DesktopFailed), &qh);
+                        }
                     }
-                    if result.failed {
-                        use l10n::{Key, t};
-                        shell.show_notification(t(Key::AiDesktop), t(Key::DesktopFailed), &qh);
+                    TransferOutcome::DockTrash { trashed, failed } => {
+                        dnd_log(&format!("dock-trash trashed={trashed} failed={failed}"));
+                        if let Some(d) = shell.desktop.as_mut() {
+                            d.refresh(&shell.pacing.peers);
+                        }
+                        if trashed > 0 {
+                            shell.play_sound(aurora_common::ipc::SoundEvent::TrashMove, None);
+                            // Redraw every Dock so the trash icon switches
+                            // immediately between empty and full states.
+                            for idx in 0..shell.docks.len() {
+                                if let Err(err) = shell.draw_dock(idx) {
+                                    eprintln!("dock redraw after trash drop failed: {err:?}");
+                                }
+                            }
+                        }
+                        if failed > 0 {
+                            shell.play_sound(aurora_common::ipc::SoundEvent::Error, None);
+                            use l10n::{Key, t};
+                            shell.show_notification(t(Key::DockTrash), t(Key::DesktopFailed), &qh);
+                        }
+                    }
+                    TransferOutcome::DockApp {
+                        app_id,
+                        paths,
+                        failed,
+                    } => {
+                        dnd_log(&format!(
+                            "dock-app-drop app={app_id} count={} failed={failed}",
+                            paths.len()
+                        ));
+                        if !paths.is_empty() {
+                            shell.open_paths_with_app(&app_id, &paths);
+                        } else if failed {
+                            shell.play_sound(aurora_common::ipc::SoundEvent::Error, None);
+                        }
                     }
                 }
             })
@@ -114,6 +298,7 @@ impl Transfer {
             manager,
             device: None,
             source: None,
+            target: None,
             touch: None,
             tx,
             busy: false,
@@ -143,6 +328,7 @@ impl Transfer {
             .is_some_and(|d| d.data().seat() == seat)
         {
             self.source = None;
+            self.target = None;
             self.device = None;
             self.touch = None;
         }
@@ -152,6 +338,19 @@ impl Transfer {
     }
     pub(crate) fn clear_source(&mut self) {
         self.source = None;
+    }
+    pub(crate) fn dock_raise_delay(&self, now: Instant) -> Option<Duration> {
+        let Some(DropTarget::Dock {
+            action: Some(DockAction::App(_)),
+            hover_since: Some(since),
+            raised: false,
+            ..
+        }) = &self.target
+        else {
+            return None;
+        };
+        let due = *since + DOCK_HOVER_RAISE_DELAY;
+        Some(due.saturating_duration_since(now))
     }
     fn offer(&self, device: &WlDataDevice) -> Option<DragOffer> {
         self.device
@@ -207,6 +406,32 @@ impl Desktop {
 }
 
 impl Shell {
+    pub(crate) fn tick_dock_drop_raise(&mut self, now: Instant) {
+        let app_index = match &mut self.transfer.target {
+            Some(DropTarget::Dock {
+                action: Some(DockAction::App(idx)),
+                hover_since: Some(since),
+                raised,
+                ..
+            }) if !*raised && now.saturating_duration_since(*since) >= DOCK_HOVER_RAISE_DELAY => {
+                *raised = true;
+                Some(*idx)
+            }
+            _ => None,
+        };
+        let Some(idx) = app_index else {
+            return;
+        };
+        let Some(app_id) = self.dock_apps.get(idx).cloned() else {
+            return;
+        };
+        if let Some(window) = self.running_app(&app_id) {
+            let id = window.id;
+            dnd_log(&format!("dock-hover-raise app={app_id} id={id}"));
+            self.queue_command(ShellCommand::Activate { id });
+        }
+    }
+
     pub(crate) fn start_desktop_drag(&mut self, qh: &QueueHandle<Self>) {
         if self.transfer.dragging() {
             return;
@@ -227,6 +452,7 @@ impl Shell {
         if uris.len() as u64 > MAX_BYTES {
             return;
         }
+        let identities: Vec<_> = paths.iter().filter_map(|p| identity(p)).collect();
         let plain = paths
             .iter()
             .map(|p| p.to_string_lossy())
@@ -262,8 +488,16 @@ impl Shell {
                 photo,
             })
         });
-        let drag =
-            manager.create_drag_and_drop_source(qh, [URI_LIST, "text/plain"], DndAction::Copy);
+        let drag = manager.create_drag_and_drop_source(
+            qh,
+            [
+                URI_LIST,
+                "text/plain",
+                files::DESKTOP_TRANSFER,
+                PORTAL_FILETRANSFER,
+            ],
+            DndAction::Copy | DndAction::Move,
+        );
         drag.start_drag(
             device,
             d.layer.wl_surface(),
@@ -271,15 +505,24 @@ impl Shell {
             serial,
         );
         if let Some(i) = &mut icon {
-            i.show(true, &self.settings);
+            i.show(
+                true,
+                DndAction::Copy,
+                &self.settings,
+                self.ribbon_text.engine(),
+            );
         }
         d.outside = true;
         transfer.source = Some(Source {
             drag,
+            paths,
+            identities,
             uris,
             plain,
             icon,
+            action: DndAction::Copy,
             dropped: false,
+            desktop_move_sent: false,
         });
     }
 
@@ -289,9 +532,15 @@ impl Shell {
         };
         if self.transfer.dragging() {
             if d.outside
-                && let Some(icon) = self.transfer.source.as_mut().and_then(|s| s.icon.as_mut())
+                && let Some(source) = self.transfer.source.as_mut()
+                && let Some(icon) = source.icon.as_mut()
             {
-                icon.show(false, &self.settings);
+                icon.show(
+                    false,
+                    source.action,
+                    &self.settings,
+                    self.ribbon_text.engine(),
+                );
             }
             d.outside = false;
             d.motion(at);
@@ -301,13 +550,110 @@ impl Shell {
         }
     }
 
+    fn dock_index_for_surface(&self, surface: &WlSurface) -> Option<usize> {
+        self.docks
+            .iter()
+            .position(|dock| dock.surface.wl_surface() == surface)
+    }
+
+    fn dock_drop_action_at(&self, dock_index: usize, x: f64, y: f64) -> Option<DockAction> {
+        let dock = self.docks.get(dock_index)?;
+        dock.regions
+            .iter()
+            .find(|(region, _)| region.contains(x, y))
+            .map(|(_, action)| *action)
+            .filter(|action| matches!(action, DockAction::Trash | DockAction::App(_)))
+    }
+
+    fn update_dock_drop_hover(&mut self, dock_index: usize, offer: &DragOffer, x: f64, y: f64) {
+        let action = self.dock_drop_action_at(dock_index, x, y);
+        let has_uris = offer.with_mime_types(|t| t.iter().any(|s| s == URI_LIST));
+        let valid = !self.clip_locked && !self.transfer.busy && has_uris && action.is_some();
+        match (valid, action) {
+            (true, Some(DockAction::Trash)) => {
+                offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
+                offer.set_actions(DndAction::Move | DndAction::Copy, DndAction::Move);
+            }
+            (true, Some(DockAction::App(_))) => {
+                offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+            }
+            _ => {
+                offer.accept_mime_type(offer.serial, None);
+                offer.set_actions(DndAction::empty(), DndAction::empty());
+            }
+        }
+
+        let prev_action = match &self.transfer.target {
+            Some(DropTarget::Dock {
+                dock_index: prev_idx,
+                action,
+                ..
+            }) if *prev_idx == dock_index => *action,
+            _ => None,
+        };
+        let target_action = valid.then_some(action).flatten();
+        if prev_action != target_action {
+            if let Some(a) = target_action {
+                dnd_log(&format!("dock-hover dock={dock_index} target={a:?}"));
+            }
+            let hover_since = matches!(target_action, Some(DockAction::App(_))).then(Instant::now);
+            self.transfer.target = Some(DropTarget::Dock {
+                dock_index,
+                action: target_action,
+                hover_since,
+                raised: false,
+            });
+            if let Some(dock) = self.docks.get_mut(dock_index) {
+                if dock.auto_hidden && target_action.is_some() {
+                    dock.auto_hidden = false;
+                    dock.reveal.set_target(1.0);
+                }
+                if dock
+                    .motion
+                    .set_drop_target(target_action, self.settings.reduce_motion)
+                {
+                    let _ = self.draw_dock(dock_index);
+                }
+            }
+        } else if !matches!(self.transfer.target, Some(DropTarget::Dock { dock_index: idx, .. }) if idx == dock_index)
+        {
+            self.transfer.target = Some(DropTarget::Dock {
+                dock_index,
+                action: target_action,
+                hover_since: matches!(target_action, Some(DockAction::App(_))).then(Instant::now),
+                raised: false,
+            });
+        }
+    }
+
+    fn clear_dock_drop_hover(&mut self) {
+        if let Some(DropTarget::Dock { dock_index, .. }) = self.transfer.target.take()
+            && let Some(dock) = self.docks.get_mut(dock_index)
+            && dock
+                .motion
+                .set_drop_target(None, self.settings.reduce_motion)
+        {
+            let _ = self.draw_dock(dock_index);
+        }
+    }
+
     fn end_drag(&mut self, source: &WlDataSource) {
         if self.transfer.owns(source) {
             let active = self.transfer.dragging();
+            let refresh_desktop = self
+                .transfer
+                .source
+                .as_ref()
+                .is_some_and(|s| s.dropped || s.desktop_move_sent);
             self.transfer.clear_source();
-            if active && let Some(d) = &mut self.desktop {
-                d.cancel();
-                d.hover = None;
+            if let Some(d) = &mut self.desktop {
+                if active {
+                    d.cancel();
+                    d.hover = None;
+                } else if refresh_desktop {
+                    d.refresh(&self.pacing.peers);
+                }
             }
         }
     }
@@ -328,6 +674,49 @@ fn receive(stream: UnixStream, dir: &Path) -> Result<(Vec<PathBuf>, bool)> {
         }
     }
     Ok((placed, failed))
+}
+
+fn receive_dock_trash(stream: UnixStream) -> (usize, usize) {
+    let paths = match files::read_list(stream) {
+        Ok(paths) => paths,
+        Err(err) => {
+            eprintln!("dock trash transfer: {err}");
+            return (0, 1);
+        }
+    };
+    let mut trashed = 0;
+    let mut failed = 0;
+    for path in paths {
+        if let Err(err) = files::validate_trash_target(&path) {
+            eprintln!("dock trash rejected {}: {err}", path.display());
+            failed += 1;
+            continue;
+        }
+        let report = aurora_files_core::ops::trash(&path);
+        trashed += report.done.len();
+        failed += report.failed.len();
+        for (p, reason) in report.failed {
+            eprintln!("dock trash failed {}: {reason}", p.display());
+        }
+    }
+    (trashed, failed)
+}
+
+fn receive_dock_app(stream: UnixStream) -> (Vec<PathBuf>, bool) {
+    match files::read_list(stream) {
+        Ok(paths) => {
+            let existing: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| p.symlink_metadata().is_ok())
+                .collect();
+            let empty = existing.is_empty();
+            (existing, empty)
+        }
+        Err(err) => {
+            eprintln!("dock app transfer: {err}");
+            (Vec::new(), true)
+        }
+    }
 }
 
 fn drop_mime(offer: &DragOffer) -> &'static str {
@@ -351,6 +740,14 @@ impl DataDeviceHandler for Shell {
         let Some(offer) = self.transfer.offer(device) else {
             return;
         };
+        if let Some(dock_index) = self.dock_index_for_surface(surface) {
+            if let Some(d) = &mut self.desktop {
+                d.dirty |= d.drop_at.take().is_some();
+            }
+            self.update_dock_drop_hover(dock_index, &offer, x, y);
+            return;
+        }
+        self.clear_dock_drop_hover();
         let desktop = self
             .desktop
             .as_ref()
@@ -362,17 +759,25 @@ impl DataDeviceHandler for Shell {
         let mime = drop_mime(&offer);
         offer.accept_mime_type(offer.serial, valid.then(|| mime.into()));
         if valid {
-            let action = if mime == files::DESKTOP_TRANSFER {
+            self.transfer.target = Some(DropTarget::Desktop);
+            let preferred = if mime == files::DESKTOP_TRANSFER && !self.modifiers.ctrl {
                 DndAction::Move
             } else {
                 DndAction::Copy
             };
-            offer.set_actions(DndAction::Copy | action, action);
+            let allowed = if mime == files::DESKTOP_TRANSFER {
+                DndAction::Copy | DndAction::Move
+            } else {
+                DndAction::Copy
+            };
+            offer.set_actions(allowed, preferred);
             self.drag_at((x as i32, y as i32));
         } else {
+            self.transfer.target = None;
             offer.set_actions(DndAction::empty(), DndAction::empty());
         }
     }
+
     fn motion(
         &mut self,
         _: &Connection,
@@ -381,22 +786,39 @@ impl DataDeviceHandler for Shell {
         x: f64,
         y: f64,
     ) {
+        let Some(offer) = self.transfer.offer(device) else {
+            return;
+        };
+        if let Some(dock_index) = self.dock_index_for_surface(&offer.surface) {
+            self.update_dock_drop_hover(dock_index, &offer, x, y);
+            return;
+        }
         if let Some(d) = &self.desktop
-            && let Some(o) = self.transfer.offer(device)
-            && &o.surface == d.layer.wl_surface()
+            && &offer.surface == d.layer.wl_surface()
             && (d.drop_at.is_some() || self.transfer.dragging())
         {
             self.drag_at((x as i32, y as i32));
         }
     }
+
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        self.clear_dock_drop_hover();
+        if matches!(self.transfer.target, Some(DropTarget::Desktop)) {
+            self.transfer.target = None;
+        }
         if let Some(d) = &mut self.desktop {
             d.dirty |= d.drop_at.take().is_some();
             if self.transfer.dragging() {
                 if !d.outside
-                    && let Some(icon) = self.transfer.source.as_mut().and_then(|s| s.icon.as_mut())
+                    && let Some(source) = self.transfer.source.as_mut()
+                    && let Some(icon) = source.icon.as_mut()
                 {
-                    icon.show(true, &self.settings);
+                    icon.show(
+                        true,
+                        source.action,
+                        &self.settings,
+                        self.ribbon_text.engine(),
+                    );
                 }
                 d.outside = true;
                 d.dirty = true;
@@ -408,6 +830,73 @@ impl DataDeviceHandler for Shell {
         let Some(offer) = self.transfer.offer(device) else {
             return;
         };
+        if let Some(dock_index) = self.dock_index_for_surface(&offer.surface) {
+            let action = match self.transfer.target.take() {
+                Some(DropTarget::Dock {
+                    dock_index: idx,
+                    action,
+                    ..
+                }) if idx == dock_index => action,
+                _ => self.dock_drop_action_at(dock_index, offer.x, offer.y),
+            };
+            if let Some(dock) = self.docks.get_mut(dock_index)
+                && dock
+                    .motion
+                    .set_drop_target(None, self.settings.reduce_motion)
+            {
+                let _ = self.draw_dock(dock_index);
+            }
+            if self.clip_locked || self.transfer.busy {
+                offer.destroy();
+                return;
+            }
+            match action {
+                Some(DockAction::Trash) => {
+                    let Ok((read, write)) = UnixStream::pair() else {
+                        offer.destroy();
+                        return;
+                    };
+                    offer.inner().receive(URI_LIST.into(), write.as_fd());
+                    let tx = self.transfer.tx.clone();
+                    self.transfer.busy = true;
+                    std::thread::spawn(move || {
+                        let (trashed, failed) = receive_dock_trash(read);
+                        offer.finish();
+                        offer.destroy();
+                        let _ = tx.send(TransferOutcome::DockTrash { trashed, failed });
+                    });
+                }
+                Some(DockAction::App(idx)) => {
+                    let Some(app_id) = self.dock_apps.get(idx).cloned() else {
+                        offer.destroy();
+                        return;
+                    };
+                    let Ok((read, write)) = UnixStream::pair() else {
+                        offer.destroy();
+                        return;
+                    };
+                    offer.inner().receive(URI_LIST.into(), write.as_fd());
+                    let tx = self.transfer.tx.clone();
+                    self.transfer.busy = true;
+                    std::thread::spawn(move || {
+                        let (paths, failed) = receive_dock_app(read);
+                        offer.finish();
+                        offer.destroy();
+                        let _ = tx.send(TransferOutcome::DockApp {
+                            app_id,
+                            paths,
+                            failed,
+                        });
+                    });
+                }
+                _ => {
+                    offer.destroy();
+                }
+            }
+            return;
+        }
+
+        self.transfer.target = None;
         let Some(d) = self
             .desktop
             .as_mut()
@@ -464,7 +953,7 @@ impl DataDeviceHandler for Shell {
             // No foreign source is asked to delete anything after a copy.
             offer.finish();
             offer.destroy();
-            let _ = tx.send(Outcome {
+            let _ = tx.send(TransferOutcome::Desktop {
                 dir,
                 placed,
                 existing,
@@ -504,7 +993,27 @@ impl DataSourceHandler for Shell {
         _: Option<String>,
     ) {
     }
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        s: &WlDataSource,
+        action: DndAction,
+    ) {
+        let outside = self.desktop.as_ref().is_some_and(|d| d.outside);
+        if let Some(source) = self
+            .transfer
+            .source
+            .as_mut()
+            .filter(|src| src.drag.inner() == s)
+            && source.action != action
+        {
+            source.action = action;
+            if outside && let Some(icon) = source.icon.as_mut() {
+                icon.show(true, action, &self.settings, self.ribbon_text.engine());
+            }
+        }
+    }
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &WlDataSource) {
         // Keep the bytes for receive(), but a slow or disconnected target
         // must not hold the desktop gesture until dnd_finished.
@@ -541,17 +1050,63 @@ impl DataSourceHandler for Shell {
         let Some(source) = self
             .transfer
             .source
-            .as_ref()
+            .as_mut()
             .filter(|src| src.drag.inner() == s)
         else {
             return;
         };
-        let text = match mime.as_str() {
-            URI_LIST => source.uris.clone(),
-            "text/plain" => source.plain.clone(),
-            _ => return,
-        };
-        files::send(pipe.into(), move || text);
+        let fd: OwnedFd = pipe.into();
+        match mime.as_str() {
+            URI_LIST => {
+                let text = source.uris.clone();
+                files::send(fd, move || text);
+            }
+            "text/plain" => {
+                let text = source.plain.clone();
+                files::send(fd, move || text);
+            }
+            files::DESKTOP_TRANSFER => {
+                // Only our sibling `aurora-files` may request the move-capable
+                // desktop transfer, and only after an explicit drop.
+                if !source.dropped || source.action != DndAction::Move || !from_files(&fd) {
+                    return;
+                }
+                if !source.paths.iter().map(|p| identity(p)).eq(source
+                    .identities
+                    .iter()
+                    .copied()
+                    .map(Some))
+                {
+                    return;
+                }
+                source.desktop_move_sent = true;
+                let text = source.uris.clone();
+                files::send(fd, move || text);
+            }
+            PORTAL_FILETRANSFER => {
+                // Never export files into the document portal during hover.
+                if !source.dropped {
+                    return;
+                }
+                let paths = source.paths.clone();
+                files::send(fd, move || {
+                    match aurora_common::filetransfer::export_portal_file_transfer(&paths) {
+                        Ok(key) => {
+                            dnd_log(&format!(
+                                "portal-filetransfer key={key} count={}",
+                                paths.len()
+                            ));
+                            key
+                        }
+                        Err(err) => {
+                            eprintln!("desktop portal filetransfer failed: {err:#}");
+                            String::new()
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
     }
 }
 delegate_data_device!(Shell);

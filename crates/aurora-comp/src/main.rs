@@ -128,10 +128,10 @@ use smithay::{
         },
         winit::{self as winit_backend, WinitEvent},
     },
-    delegate_compositor, delegate_data_control, delegate_data_device, delegate_dmabuf,
-    delegate_fractional_scale, delegate_layer_shell, delegate_output, delegate_pointer_gestures,
-    delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
-    delegate_xdg_decoration, delegate_xdg_shell, delegate_xwayland_shell,
+    delegate_compositor, delegate_data_control, delegate_dmabuf, delegate_fractional_scale,
+    delegate_layer_shell, delegate_output, delegate_pointer_gestures, delegate_seat,
+    delegate_session_lock, delegate_shm, delegate_viewporter, delegate_xdg_decoration,
+    delegate_xdg_shell, delegate_xwayland_shell,
     desktop::{
         PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
         PopupUngrabStrategy, WindowSurfaceType, find_popup_root_surface,
@@ -179,10 +179,9 @@ use smithay::{
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                clear_data_device_selection, current_data_device_selection_userdata,
-                request_data_device_client_selection, set_data_device_focus,
-                set_data_device_selection,
+                DataDeviceState, clear_data_device_selection,
+                current_data_device_selection_userdata, request_data_device_client_selection,
+                set_data_device_focus, set_data_device_selection,
             },
             wlr_data_control::{DataControlHandler, DataControlState},
         },
@@ -743,6 +742,8 @@ struct App {
     xwayland_shell_state: XWaylandShellState,
     /// The running X11 window manager, set once XWayland is ready.
     x11_wm: Option<X11Wm>,
+    /// Bidirectional Wayland <-> X11 XDND v5 drag-and-drop bridge.
+    x11_dnd: Option<xwayland::dnd::X11DndBridge>,
     /// Only the advertised formats, never clipboard contents.
     x11_clipboard_formats: Vec<String>,
     /// The nested X11 loop's handle, used to start the X11 WM.
@@ -850,6 +851,7 @@ struct App {
     /// icon surface the compositor draws at the pointer. `dnd_active` also
     /// covers icon-less drags, which still need Escape cancellation.
     dnd_source: Option<WlDataSource>,
+    dnd_bridge: input::dnd::DndBridgeState,
     dnd_icon: Option<WlSurface>,
     dnd_active: bool,
     /// `started` runs before Smithay installs the grab, so the surface under
@@ -1281,6 +1283,7 @@ fn setup_session_with_outputs(
         pointer_gestures_state,
         xwayland_shell_state,
         x11_wm: None,
+        x11_dnd: None,
         x11_clipboard_formats: Vec::new(),
         x11_loop_handle: None,
         x11_client: None,
@@ -1365,6 +1368,7 @@ fn setup_session_with_outputs(
         #[cfg(feature = "test-hooks")]
         test,
         dnd_source: None,
+        dnd_bridge: input::dnd::DndBridgeState::new(),
         dnd_icon: None,
         dnd_active: false,
         dnd_needs_focus: false,
@@ -1959,7 +1963,6 @@ delegate_compositor!(App);
 delegate_shm!(App);
 delegate_seat!(App);
 delegate_pointer_gestures!(App);
-delegate_data_device!(App);
 delegate_data_control!(App);
 delegate_session_lock!(App);
 delegate_xwayland_shell!(App);

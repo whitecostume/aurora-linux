@@ -793,6 +793,22 @@ impl AuditLog {
         Self::append(entry)
     }
 
+    /// Record a user-completed drag-and-drop portal authorization into a sandbox.
+    ///
+    /// Records only sanitized basenames (never host directory paths) so the
+    /// audit trail documents which files were granted without leaking host
+    /// filesystem layout.
+    pub fn record_dnd_share(id: &AppId, mode: &str, names: &[String]) -> Result<()> {
+        let mut entry = serde_json::Map::new();
+        entry.insert("time".into(), serde_json::json!(timestamp()));
+        entry.insert("event".into(), serde_json::json!("dnd_portal_share"));
+        entry.insert("id".into(), serde_json::json!(id.as_str()));
+        entry.insert("mode".into(), serde_json::json!(mode));
+        entry.insert("count".into(), serde_json::json!(names.len()));
+        entry.insert("names".into(), serde_json::json!(names));
+        Self::append(entry)
+    }
+
     fn append(entry: serde_json::Map<String, serde_json::Value>) -> Result<()> {
         let Some(path) = Self::path() else {
             return Ok(());

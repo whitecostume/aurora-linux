@@ -13,6 +13,7 @@ mod app_chooser;
 mod clipboard;
 mod docs;
 mod file_manager;
+mod file_transfer;
 mod settings;
 
 use std::{
@@ -35,7 +36,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use aurora_appd::{AppId, AppSpace};
+use aurora_appd::{AppId, AppSpace, AuditLog};
 use aurora_common::ipc::{
     CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, NOTIFY_SOCKET_NAME, NotifyMessage,
     control_call,
@@ -967,6 +968,114 @@ struct FileChooserBackend {
     docs: Option<docs::DocStore>,
 }
 
+/// Extract the sandbox application ID from a systemd app scope name, if any.
+///
+/// Matches `aurora-app-<id>-<pid>.scope` and `app-flatpak-<id>-<pid>.scope`.
+pub(crate) fn parse_app_id_from_scope(scope: &str) -> Option<String> {
+    let inner = scope.strip_suffix(".scope")?;
+    let rest = inner
+        .strip_prefix("aurora-app-")
+        .or_else(|| inner.strip_prefix("app-flatpak-"))?;
+    let (id, suffix) = rest.rsplit_once('-')?;
+    if !id.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
+        Some(id.to_owned())
+    } else {
+        None
+    }
+}
+
+async fn caller_pid(header: &Header<'_>, conn: &zbus::Connection) -> Option<u32> {
+    let sender = header.sender()?.as_str();
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(sender,),
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize::<u32>().ok()
+}
+
+pub(crate) async fn caller_app_scope(
+    header: &Header<'_>,
+    conn: &zbus::Connection,
+) -> Option<String> {
+    let pid = caller_pid(header, conn).await?;
+    let contents = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    contents.lines().find_map(|line| {
+        let path = line.strip_prefix("0::")?;
+        path.split('/').rev().find_map(parse_app_id_from_scope)
+    })
+}
+
+pub(crate) async fn caller_is_sandboxed(header: &Header<'_>, conn: &zbus::Connection) -> bool {
+    caller_app_scope(header, conn).await.is_some()
+}
+
+pub(crate) fn copy_readonly_drop_into_appspace(
+    app_id: &AppId,
+    source: &Path,
+) -> Result<std::ffi::OsString> {
+    let canonical = source
+        .canonicalize()
+        .with_context(|| format!("resolving {}", source.display()))?;
+    let meta = fs::symlink_metadata(&canonical)
+        .with_context(|| format!("reading metadata of {}", canonical.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        bail!("drop source is not a regular file");
+    }
+    if meta.len() > MAX_DELIVERY_BYTES {
+        bail!("drop source exceeds delivery size limit");
+    }
+    let space = AppSpace::for_current_user(app_id)?;
+    let portal_dir = space.home().join("portal");
+    fs::create_dir_all(&portal_dir)?;
+    fs::set_permissions(&portal_dir, fs::Permissions::from_mode(0o700))?;
+    let base_name = canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().replace('/', "_"))
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| "file".to_string());
+    let mut reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&canonical)?;
+    let (stem, ext) = match base_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, Some(e)),
+        _ => (base_name.as_str(), None),
+    };
+    for counter in 0..10_000u32 {
+        let candidate = if counter == 0 {
+            base_name.clone()
+        } else if let Some(ext) = ext {
+            format!("{stem}-{counter}.{ext}")
+        } else {
+            format!("{stem}-{counter}")
+        };
+        let target = portal_dir.join(&candidate);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&target)
+        {
+            Ok(mut writer) => {
+                copy(&mut reader, &mut writer)?;
+                writer.sync_all().ok();
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o444))?;
+                return Ok(std::ffi::OsString::from(candidate));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    bail!("could not reserve a free portal file name")
+}
+
 /// Trusted document lifecycle interface. A session component (or the test
 /// harness) can revoke a single document or drop everything for an app. This
 /// is Aurora-specific because the standard document portal does not expose
@@ -1010,6 +1119,89 @@ impl DocumentsBackend {
 
     fn mount_point(&self) -> String {
         self.mount.to_string_lossy().into_owned()
+    }
+
+    /// Expose host files dropped onto a sandboxed `aurora-appd` application
+    /// read-only under `/app/home/portal/<name>` and record the authorization
+    /// in the tamper-evident audit log.
+    ///
+    /// Callable only by unsandboxed session components (such as `aurora-comp`
+    /// after `drop_performed`); sandboxed apps are refused.
+    async fn share_drop(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        app_id: String,
+        paths: Vec<String>,
+    ) -> fdo::Result<Vec<String>> {
+        if caller_is_sandboxed(&header, conn).await {
+            return Err(fdo::Error::AccessDenied(
+                "sandboxed clients cannot invoke ShareDrop".into(),
+            ));
+        }
+        let parsed = AppId::parse(&app_id)
+            .map_err(|err| fdo::Error::InvalidArgs(format!("invalid app_id: {err}")))?;
+        let binding = self
+            .docs
+            .as_ref()
+            .map(|d| d.binding(parsed.as_str()))
+            .unwrap_or(docs::Binding::Absent);
+        if binding == docs::Binding::Stale {
+            return Err(fdo::Error::Failed(
+                "application holds a stale document-portal mount".into(),
+            ));
+        }
+        let mut exposed = Vec::new();
+        let mut names = Vec::new();
+        let mode = if binding == docs::Binding::Current {
+            "fuse"
+        } else {
+            "copy"
+        };
+        for raw in paths {
+            let path = PathBuf::from(&raw);
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            let shared = if binding == docs::Binding::Current {
+                self.docs
+                    .as_ref()
+                    .unwrap()
+                    .share_readonly(parsed.as_str(), &path)
+            } else {
+                copy_readonly_drop_into_appspace(&parsed, &path)
+            };
+            match shared {
+                Ok(name) => {
+                    let name_str = name.to_string_lossy().into_owned();
+                    names.push(name_str.clone());
+                    exposed.push(format!("/app/home/portal/{name_str}"));
+                }
+                Err(err) => {
+                    eprintln!(
+                        "aurora-portal: ShareDrop skipped {} for {}: {err:#}",
+                        path.display(),
+                        parsed.as_str()
+                    );
+                }
+            }
+        }
+        if !names.is_empty()
+            && let Err(err) = AuditLog::record_dnd_share(&parsed, mode, &names)
+        {
+            eprintln!("aurora-portal: failed to audit ShareDrop: {err:#}");
+        }
+        eprintln!(
+            "aurora-portal: ShareDrop app={} mode={} count={}",
+            parsed.as_str(),
+            mode,
+            exposed.len()
+        );
+        Ok(exposed)
     }
 }
 
@@ -1778,11 +1970,16 @@ fn main() -> Result<()> {
         .serve_at(
             OBJECT_PATH,
             DocumentsBackend {
-                docs: doc_store,
+                docs: doc_store.clone(),
                 mount: documents_mount,
             },
         )
         .context("exporting document lifecycle interface")?
+        .serve_at(
+            OBJECT_PATH,
+            file_transfer::FileTransferBackend::new(doc_store),
+        )
+        .context("exporting file transfer interface")?
         .serve_at(
             OBJECT_PATH,
             RemoteDesktopBackend {
