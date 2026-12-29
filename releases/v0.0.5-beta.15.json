@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
+  "notes": "## What's New\n\n- Hear feedback sounds for desktop interactions. Audio recovers automatically when PipeWire becomes available again.\n- Empty the Trash from the Dock menu. File transfers to the desktop are opt-in, and Trash operations protect home directories.\n- Files identifies file types more reliably and falls back to another available app when the default app is unavailable.\n- The input method capsule hides in English mode.\n- Settings shows the version available when a system update is found.\n- Sandboxed apps can initialize GPU acceleration on supported hardware."
+}
