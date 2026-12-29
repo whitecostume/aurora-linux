@@ -593,6 +593,9 @@ struct Drag {
     /// grab for that press is alive. `None` for the headless hook, which has
     /// no real press and therefore cannot start a compositor drag.
     press_serial: Option<u32>,
+    /// Last action badge rendered onto the compositor drag icon, to avoid
+    /// re-rasterizing the shm buffer on redundant `DragSourceEvent::Action`.
+    icon_action: Option<aurora_ui::app::AppDndAction>,
     desktop: desktop_drop::DesktopDrag,
 }
 
@@ -605,6 +608,7 @@ impl Drag {
             active: false,
             target: None,
             press_serial,
+            icon_action: None,
             desktop: Default::default(),
         }
     }
@@ -1804,6 +1808,7 @@ impl App {
             // The hook has no pointer press, so it has no serial the
             // compositor would accept for `start_drag`.
             press_serial: None,
+            icon_action: None,
             desktop: Default::default(),
         });
         if env::var_os("AURORA_FILES_DRAG_DROP").is_some()
@@ -2298,11 +2303,13 @@ impl App {
         let Some(label) = self.drag_label() else {
             return;
         };
+        let initial_action = aurora_ui::app::AppDndAction::Move;
         let icon = Some(DragIcon {
-            surface: self.build_drag_icon(&label, aurora_ui::app::AppDndAction::Copy),
+            surface: self.build_drag_icon(&label, initial_action),
             offset: DRAG_ICON_OFFSET,
         });
         let drag = self.drag.as_mut().unwrap();
+        drag.icon_action = Some(initial_action);
         drag.desktop = desktop_drop::DesktopDrag::snapshot(&drag.paths);
         use aurora_ui::app::AppDndAction;
         ctx.start_drag(OutgoingDrag {
@@ -3400,9 +3407,13 @@ impl App {
                 } else {
                     None
                 };
+                // Centre the 56 px icon/preview tile horizontally inside the
+                // scaled `grid_item` cell so the icon and its centred label
+                // share one vertical axis at 100%, 125% and 150% text sizes.
+                let icon_x = x + (grid_item - 56) / 2;
                 if let Some(preview) = preview {
                     canvas.fill_rounded_rect(
-                        (x + 28) as f32,
+                        icon_x as f32,
                         (y + 12) as f32,
                         56.0,
                         44.0,
@@ -3413,8 +3424,8 @@ impl App {
                         &preview.pixels,
                         preview.width,
                         preview.height,
-                        x + 34,
-                        y + 12,
+                        icon_x + (56 - preview.width as i32) / 2,
+                        y + 12 + (44 - preview.height as i32).max(0) / 2,
                     );
                 } else if item.is_dir {
                     // A folder tile is drawn as the design's glyph is: an
@@ -3422,7 +3433,7 @@ impl App {
                     // The first version rasterized "▰", which Inter has no
                     // glyph for, so every folder showed a dot.
                     canvas.fill_rounded_rect(
-                        (x + 28) as f32,
+                        icon_x as f32,
                         (y + 14) as f32,
                         56.0,
                         44.0,
@@ -3430,7 +3441,7 @@ impl App {
                         folder_tint,
                     );
                     canvas.fill_rounded_rect(
-                        (x + 28) as f32,
+                        icon_x as f32,
                         (y + 12) as f32,
                         24.0,
                         10.0,
@@ -3439,7 +3450,7 @@ impl App {
                     );
                 } else {
                     canvas.fill_rounded_rect(
-                        (x + 28) as f32,
+                        icon_x as f32,
                         (y + 12) as f32,
                         56.0,
                         44.0,
@@ -3452,17 +3463,14 @@ impl App {
                         .take(3)
                         .collect::<String>()
                         .to_uppercase();
-                    canvas.draw_styled_in(
+                    self.draw_centered_line(
+                        &mut canvas,
                         if glyph.is_empty() { "?" } else { &glyph },
-                        x + 40,
+                        icon_x + 28,
                         y + 26,
-                        56,
-                        18,
+                        48.0,
                         TextStyle::new(14.0, 18.0, "Inter"),
                         TextColor::rgba(255, 255, 255, 240),
-                        TextAlign::Left,
-                        true,
-                        false,
                     );
                 }
                 if self.large_grid() {
@@ -3476,17 +3484,14 @@ impl App {
                         if selected { text } else { secondary },
                     );
                 } else {
-                    canvas.draw_styled_in(
+                    self.draw_centered_line(
+                        &mut canvas,
                         &item.name,
-                        x + 6,
+                        x + grid_item / 2,
                         y + 64,
-                        (grid_item - 12).max(1),
-                        13,
+                        (grid_item - 12).max(1) as f32,
                         TextStyle::new(10.0, 13.0, "Inter"),
                         if selected { text } else { secondary },
-                        TextAlign::Left,
-                        true,
-                        false,
                     );
                 }
                 if self.keyboard_focus && self.browser.selection().primary() == Some(index) {
@@ -4983,6 +4988,7 @@ impl App {
                 if !dragging.active && distance < DRAG_THRESHOLD * DRAG_THRESHOLD {
                     return false;
                 }
+                let prev_target = dragging.target;
                 let target = self.drop_target_at(x, y);
                 if let Some(drag) = self.drag.as_mut() {
                     drag.current = (x, y);
@@ -4991,12 +4997,12 @@ impl App {
                 }
                 self.pending_click = None;
                 self.last_click = None;
-                let outside =
-                    x < 0.0 || y < 0.0 || x >= f64::from(self.width) || y >= f64::from(self.height);
-                if outside {
-                    self.begin_external_drag(ctx);
-                }
-                return true;
+                // Hand the drag icon to the compositor as soon as the threshold
+                // is crossed so the compositor tracks the cursor on the GPU at
+                // native refresh rate instead of re-rasterizing the full file
+                // listing on every pointer motion event.
+                self.begin_external_drag(ctx);
+                return !ctx.has_drag_source() || target != prev_target;
             }
             PointerEventKind::Release {
                 button: 0x110,
@@ -6179,6 +6185,7 @@ impl AuroraApp for App {
                                 active: true,
                                 target,
                                 press_serial: None,
+                                icon_action: None,
                                 desktop: Default::default(),
                             });
                             ctx.request_redraw();
@@ -6302,6 +6309,7 @@ impl AuroraApp for App {
     }
 
     fn on_own_drag_motion(&mut self, ctx: &mut AppContext<'_>, x: f64, y: f64, inside: bool) {
+        let prev_target = self.drag.as_ref().and_then(|d| d.target);
         if inside {
             let target = self.drop_target_at(x, y);
             if let Some(drag) = self.drag.as_mut() {
@@ -6311,7 +6319,10 @@ impl AuroraApp for App {
         } else if let Some(drag) = self.drag.as_mut() {
             drag.target = None;
         }
-        ctx.request_redraw();
+        let next_target = self.drag.as_ref().and_then(|d| d.target);
+        if !ctx.has_drag_source() || next_target != prev_target {
+            ctx.request_redraw();
+        }
     }
 
     fn on_own_drag_drop(&mut self, ctx: &mut AppContext<'_>) {
@@ -6389,10 +6400,13 @@ impl AuroraApp for App {
                 ctx.request_redraw();
             }
             DragSourceEvent::Action(action) => {
+                let mut changed = true;
                 if let Some(drag) = &mut self.drag {
                     drag.desktop.move_selected = action == aurora_ui::app::AppDndAction::Move;
+                    changed = drag.icon_action != Some(action);
+                    drag.icon_action = Some(action);
                 }
-                if let Some(label) = self.drag_label() {
+                if changed && let Some(label) = self.drag_label() {
                     let surface = self.build_drag_icon(&label, action);
                     ctx.update_drag_icon(DragIcon {
                         surface,

@@ -22,6 +22,8 @@ pub(super) struct Toast {
     pub(super) notification_id: String,
     pub(super) actions: Vec<aurora_common::ipc::NotificationAction>,
     pub(super) action_regions: Vec<(Region, String)>,
+    /// Optional 64×44 cover thumbnail for screenshot completion toasts (UF46).
+    pub(super) thumbnail: Option<aurora_scene::Image>,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     /// Geometric pop-in spring (`Motion Spec v2` §4.2: `BOUNCY`).
     pub(super) appear_geo: Spring,
@@ -105,6 +107,26 @@ impl Shell {
         );
     }
 
+    pub(super) fn show_capture_notification(
+        &mut self,
+        title: String,
+        body: String,
+        thumbnail: Option<aurora_scene::Image>,
+        actions: Vec<aurora_common::ipc::NotificationAction>,
+        qh: &QueueHandle<Self>,
+    ) {
+        self.show_rich_notification_inner(
+            title,
+            body,
+            "org.aurora.Capture".to_string(),
+            "screenshot".to_string(),
+            String::new(),
+            actions,
+            thumbnail,
+            qh,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn show_rich_notification(
         &mut self,
@@ -114,6 +136,30 @@ impl Shell {
         icon: String,
         notification_id: String,
         actions: Vec<aurora_common::ipc::NotificationAction>,
+        qh: &QueueHandle<Self>,
+    ) {
+        self.show_rich_notification_inner(
+            title,
+            body,
+            app_id,
+            icon,
+            notification_id,
+            actions,
+            None,
+            qh,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_rich_notification_inner(
+        &mut self,
+        title: String,
+        body: String,
+        app_id: String,
+        icon: String,
+        notification_id: String,
+        actions: Vec<aurora_common::ipc::NotificationAction>,
+        thumbnail: Option<aurora_scene::Image>,
         qh: &QueueHandle<Self>,
     ) {
         // One line per toast so a scene test can prove the completion and undo
@@ -139,15 +185,12 @@ impl Shell {
             self.toast_body_lines(&body)
         };
         let has_actions = !actions.is_empty();
-        let card_height = chrome::toast_height(lines) + if has_actions { 26 } else { 0 };
+        let has_thumb = thumbnail.is_some();
+        let card_height = chrome::toast_height(lines).max(if has_thumb { 76 } else { 0 })
+            + if has_actions { 26 } else { 0 };
         let surface_height = card_height + TOAST_SHADOW * 2;
 
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-toast"),
-            None,
-        );
+        let layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-toast"), None);
         layer.set_anchor(Anchor::BOTTOM | Anchor::RIGHT);
         layer.set_size(
             (chrome::TOAST_W + TOAST_SHADOW * 2) as u32,
@@ -215,9 +258,10 @@ impl Shell {
         let mut action_regions = Vec::new();
         if has_actions {
             let btn_y = (TOAST_SHADOW + card_height - chrome::TOAST_LIFE_H - 24) as f64;
-            let mut bx = (TOAST_SHADOW + chrome::TOAST_PAD + chrome::TOAST_ICON + 9) as f64;
+            let lead = if has_thumb { 0 } else { chrome::TOAST_ICON + 9 };
+            let mut bx = (TOAST_SHADOW + chrome::TOAST_PAD + lead) as f64;
             for act in actions.iter().take(2) {
-                let bw = (act.label.chars().count().clamp(4, 14) as f64 * 8.0 + 18.0).min(110.0);
+                let bw = (act.label.chars().count().clamp(4, 16) as f64 * 8.0 + 18.0).min(130.0);
                 action_regions.push((Region::from_floats(bx, btn_y, bw, 20.0), act.id.clone()));
                 bx += bw + 6.0;
             }
@@ -237,6 +281,7 @@ impl Shell {
             notification_id,
             actions,
             action_regions,
+            thumbnail,
             acrylic: None,
             appear_geo,
             appear,
@@ -509,12 +554,7 @@ impl Shell {
             return;
         }
 
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-osd"),
-            None,
-        );
+        let layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-osd"), None);
         layer.set_anchor(Anchor::BOTTOM);
         layer.set_size(320, 76);
         layer.set_margin(0, 0, 96, 0);

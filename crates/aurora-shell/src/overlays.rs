@@ -54,6 +54,7 @@ impl Shell {
             .zip(toast.actions.iter())
             .map(|((r, _), act)| (*r, act.label.clone()))
             .collect();
+        let thumbnail = toast.thumbnail.clone();
         let close = toast.close;
         let life = toast.life_step.clamp(0, TOAST_LIFE_STEPS);
         let opacity = toast.appear.position().clamp(0.0, 1.0);
@@ -88,18 +89,29 @@ impl Shell {
             );
         }
 
-        // Aurora gradient icon badge + white star glyph.
-        let mut badge = E::row()
-            .size(chrome::TOAST_ICON as f32, chrome::TOAST_ICON as f32)
-            .radius(chrome::TOAST_ICON_RADIUS)
-            .fill(orb_gradient())
-            .align_items(LayoutAlignItems::CENTER)
-            .justify_content(LayoutJustify::CENTER)
-            .flex_shrink(0.0);
-        if let Some(icon) = icon_bitmap {
-            badge = badge
-                .child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
-        }
+        // Screenshot 64×44 rounded thumbnail (UF46) or Aurora gradient icon badge.
+        let badge = if let Some(thumb) = thumbnail {
+            E::box_()
+                .size(64.0, 44.0)
+                .radius(7.0)
+                .border(palette.glass_border.as_rgba(), 1.0)
+                .clip()
+                .flex_shrink(0.0)
+                .child(E::image(thumb).size(64.0, 44.0))
+        } else {
+            let mut b = E::row()
+                .size(chrome::TOAST_ICON as f32, chrome::TOAST_ICON as f32)
+                .radius(chrome::TOAST_ICON_RADIUS)
+                .fill(orb_gradient())
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .flex_shrink(0.0);
+            if let Some(icon) = icon_bitmap {
+                b = b
+                    .child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
+            }
+            b
+        };
 
         let mut text_col = E::column().flex_1().min_w(1.0).child(
             E::label(

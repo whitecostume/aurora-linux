@@ -27,6 +27,9 @@ rm -f "$OUT"
 # compositor's own override for exactly this.
 SESSION_TMP="$(mktemp -d /tmp/aurora-session.XXXXXX)"
 export AURORA_SESSION_FILE="$SESSION_TMP/session.json"
+export XDG_CONFIG_HOME="$SESSION_TMP/config"
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"hide_dock_on_maximize":false,"hide_topbar_on_maximize":false}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 SOCKET="wayland-double-click-$$"
 COMP_LOG="$(mktemp)"

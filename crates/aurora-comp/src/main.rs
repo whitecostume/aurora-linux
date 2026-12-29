@@ -77,8 +77,7 @@ use aurora_common::{
     init_tracing,
     ipc::{
         CONTROL_SOCKET_NAME, ControlErrorCode, DisplayMode, MediaKey, NOTIFY_SOCKET_NAME,
-        NotifyMessage, OutputInfo, SHELL_SOCKET_NAME, ShellCommand, ShellEvent, WindowInfo,
-        WorkArea,
+        NotifyMessage, OutputInfo, SHELL_SOCKET_NAME, ShellCommand, ShellEvent, WorkArea,
     },
     settings::{DisplaySetting, Settings},
     theme::{METRICS, Theme},
@@ -832,7 +831,7 @@ struct App {
     /// The output whose top edge last summoned its capsule. A pointer crossing
     /// directly between two summon bands must still reveal the other capsule.
     fullscreen_edge: Option<usize>,
-    dock_pointer: (Option<(u32, i32)>, Option<u32>),
+    chrome_edges: dock::ChromeEdgeState,
     notify_listener: UnixListener,
     notify_streams: Vec<(UnixStream, Vec<u8>)>,
     control_listener: UnixListener,
@@ -952,6 +951,7 @@ impl App {
             return;
         }
         let old_dock = self.settings.dock.clone();
+        let old_topbar = self.settings.hide_topbar_on_maximize;
         let old_keyboard = self.settings.keyboard.normalized();
         self.settings = Settings::load();
         let keyboard = self.settings.keyboard.normalized();
@@ -959,13 +959,8 @@ impl App {
             self.keyboard
                 .change_repeat_info(keyboard.repeat_rate, keyboard.repeat_delay);
         }
-        if old_dock != self.settings.dock {
-            for index in 0..self.windows.len() {
-                if self.windows[index].maximized {
-                    let work = self.maximized_area(self.windows[index].output);
-                    self.fit_maximized(index, work, self.settings.reduce_motion);
-                }
-            }
+        if old_dock != self.settings.dock || old_topbar != self.settings.hide_topbar_on_maximize {
+            self.refit_maximized_windows();
         }
         aurora_common::i18n::set_language(self.settings.language);
         self.settings_mtime = mtime;
@@ -1349,7 +1344,7 @@ fn setup_session_with_outputs(
         shell_dirty: true,
         fullscreen_published: Vec::new(),
         fullscreen_edge: None,
-        dock_pointer: (None, None),
+        chrome_edges: dock::ChromeEdgeState::default(),
         notify_listener,
         notify_streams: Vec::new(),
         control_listener,

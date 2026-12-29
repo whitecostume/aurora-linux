@@ -13,6 +13,7 @@ mod ai_session;
 mod apps;
 mod calendar;
 mod calendar_flyout;
+mod capture;
 mod chrome;
 mod clipboard;
 mod clipboard_watch;
@@ -114,8 +115,10 @@ enum AnimTarget {
     Calendar,
     AppMenu,
     TrayPopup,
+    ImePopup,
     WorkspacePopup,
     Clipboard,
+    Ribbon,
 }
 
 use std::{
@@ -301,6 +304,7 @@ fn main() -> Result<()> {
     let initial_ime_status = ime_menu::read_ime_status(settings.language);
     let initial_sound_theme = settings.sound.theme;
     let scale_globals = surface_scale::ShellScaleGlobals::bind(&globals, &qh);
+    let capture_tx = capture::setup_channel(&event_loop, &qh)?;
     let mut shell = Shell {
         pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
@@ -312,6 +316,9 @@ fn main() -> Result<()> {
         layer_shell,
         scale_globals,
         shm,
+        capture: None,
+        recording: None,
+        capture_tx,
         transfer: desktop::transfer::Transfer::new(&event_loop, &globals, &qh)?,
         globals,
         desktop: None,
@@ -331,6 +338,8 @@ fn main() -> Result<()> {
         maximized_outputs: Vec::new(),
         dock_edge: None,
         dock_corridor: None,
+        ribbon_edge: None,
+        ribbon_corridor: None,
         calendar: None,
         clipboard: if settings.clipboard_history {
             aurora_clipboard::History::load()
@@ -591,6 +600,8 @@ fn main() -> Result<()> {
                     .map(|(at, ..)| at.saturating_duration_since(Instant::now())),
             )
             .chain(shell.transfer.dock_raise_delay(Instant::now()))
+            .chain(shell.capture_countdown_timeout())
+            .chain(shell.recording.as_ref().map(|_| Duration::from_secs(1)))
             .min()
             .map_or(timeout, |delay| timeout.min(delay));
         event_loop.dispatch(shell.key_repeat.timeout(timeout), &mut shell)?;
@@ -829,11 +840,16 @@ fn main() -> Result<()> {
         }
         shell.tick_dock_windows(now, &qh)?;
         shell.tick_dock_drop_raise(now);
+        shell.tick_capture();
+        if shell.recording.is_some() {
+            shell.dirty = true;
+        }
         // Advance the fullscreen chrome fade. The target is set where the
         // compositor's FullscreenChanged arrives; this only drives the spring.
         // The input regions are not touched here: they flip when fullscreen is
         // entered or left, not when the animation happens to finish.
         let mut chrome_animating = shell.tick_dock_reveal(now, dt);
+        chrome_animating |= shell.tick_ribbon_reveal(now);
         chrome_animating |= shell.tick_fullscreen(dt);
         let clock = clock_string();
         let clock_changed = clock != shell.clock;
@@ -928,6 +944,11 @@ fn main() -> Result<()> {
         {
             eprintln!("launcher draw failed: {err:?}");
         }
+        if shell.capture.as_ref().is_some_and(|c| c.dirty)
+            && let Err(err) = shell.draw_capture()
+        {
+            eprintln!("capture draw failed: {err:?}");
+        }
         for index in toast_redraw {
             if let Err(err) = shell.draw_toast(index) {
                 eprintln!("toast draw failed: {err:?}");
@@ -955,6 +976,9 @@ struct Shell {
     layer_shell: LayerShell,
     scale_globals: surface_scale::ShellScaleGlobals,
     shm: Shm,
+    capture: Option<capture::CaptureOverlay>,
+    recording: Option<capture::ActiveRecording>,
+    capture_tx: smithay_client_toolkit::reexports::calloop::channel::Sender<capture::CaptureEvent>,
 
     /// One 32 px ribbon per output, in the compositor's output order.
     ribbons: Vec<Ribbon>,
@@ -977,6 +1001,8 @@ struct Shell {
     maximized_outputs: Vec<u32>,
     dock_edge: Option<(u32, i32)>,
     dock_corridor: Option<u32>,
+    ribbon_edge: Option<u32>,
+    ribbon_corridor: Option<u32>,
     /// The calendar flyout under the ribbon's clock, when it is open.
     calendar: Option<CalendarFlyout>,
     /// The clipboard history, loaded at startup and written when it changes.
@@ -1322,7 +1348,9 @@ impl Shell {
         for ribbon in &self.ribbons {
             if let Some(acrylic) = &ribbon.acrylic {
                 acrylic.set_enabled(i32::from(
-                    !self.settings.opaque_panels() && !self.output_is_fullscreen(&ribbon.output),
+                    !self.settings.opaque_panels()
+                        && !self.output_is_fullscreen(&ribbon.output)
+                        && (!ribbon.auto_hidden || ribbon.revealed),
                 ));
             }
         }
@@ -1493,6 +1521,15 @@ impl Shell {
                         }
                     }
                 }
+                Ok(ShellEvent::RibbonEdge { edge, corridor }) => {
+                    self.ribbon_edge = edge;
+                    self.ribbon_corridor = corridor;
+                    for ribbon in &mut self.ribbons {
+                        if edge != Some(ribbon.output_index) {
+                            ribbon.reveal_at = None;
+                        }
+                    }
+                }
                 Ok(ShellEvent::ToggleLauncher) => {
                     self.overlay_request = Some(OverlayMode::Apps);
                     self.overlay_output = None;
@@ -1554,6 +1591,11 @@ impl Shell {
                         eprintln!("clipboard toggle failed: {err:?}");
                     }
                 }
+                Ok(ShellEvent::OpenCapture { output }) => {
+                    if let Err(err) = self.toggle_capture(output, qh) {
+                        eprintln!("capture toggle failed: {err:?}");
+                    }
+                }
                 Ok(ShellEvent::DismissCalendar) => self.close_calendar(),
                 Ok(ShellEvent::ToggleCalendar) => {
                     if self.calendar.as_ref().is_some_and(|panel| !panel.closing) {
@@ -1578,6 +1620,7 @@ impl Shell {
                         self.close_session_menu();
                     }
                     self.close_launcher();
+                    self.close_capture();
                     self.close_drawer();
                     self.close_calendar();
                     self.close_clipboard();
@@ -1923,6 +1966,10 @@ impl LayerShellHandler for Shell {
             self.desktop = None;
             return;
         }
+        if self.capture.as_ref().is_some_and(|c| c.surface == *layer) {
+            self.capture = None;
+            return;
+        }
         // Losing the chrome is fatal: without the ribbon and Dock there is no
         // way to reach anything, so exit and let the session manager restart
         // the shell rather than running blind.
@@ -2023,6 +2070,23 @@ impl LayerShellHandler for Shell {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if let Some(c) = self.capture.as_mut()
+            && c.surface == *layer
+        {
+            dock::mark_needs_commit(c.surface.wl_surface());
+            if configure.new_size.0 > 0 {
+                c.width = configure.new_size.0;
+            }
+            if configure.new_size.1 > 0 {
+                c.height = configure.new_size.1;
+            }
+            c.configured = true;
+            c.dirty = true;
+            if let Err(err) = self.draw_capture() {
+                eprintln!("capture draw failed: {err:?}");
+            }
+            return;
+        }
         if let Some(p) = self
             .desktop
             .as_mut()
@@ -2781,7 +2845,7 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
                     Shell::destroy_surface_anim(veil.anim);
                 }
             }
-            AnimTarget::DockPanel | AnimTarget::DesktopMenu => {}
+            AnimTarget::DockPanel | AnimTarget::DesktopMenu | AnimTarget::Ribbon => {}
             AnimTarget::Calendar => {
                 if state.calendar.as_ref().is_some_and(|c| c.closing) {
                     state.calendar = None;
@@ -2800,6 +2864,11 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
             AnimTarget::TrayPopup => {
                 if state.tray.popup.as_ref().is_some_and(|p| p.closing) {
                     state.drop_tray_popup_immediate();
+                }
+            }
+            AnimTarget::ImePopup => {
+                if state.ime_popup.as_ref().is_some_and(|p| p.closing) {
+                    state.drop_ime_menu_immediate();
                 }
             }
             AnimTarget::WorkspacePopup => {

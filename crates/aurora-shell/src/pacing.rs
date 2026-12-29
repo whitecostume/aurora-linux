@@ -149,6 +149,10 @@ impl Shell {
                 .docks
                 .iter()
                 .any(|dock| dock.reveal_at.is_some_and(|at| at > Instant::now()))
+            || self
+                .ribbons
+                .iter()
+                .any(|ribbon| ribbon.reveal_at.is_some_and(|at| at > Instant::now()))
         {
             return FALLBACK;
         }

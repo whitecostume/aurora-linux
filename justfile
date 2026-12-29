@@ -585,6 +585,14 @@ ui-feedback:
 shell:
     ./scripts/test-shell.sh
 
+# UF48: physical output scale rendering (1.25x / 1.5x / 2x) for aurora-shell.
+shell-scale:
+    ./scripts/test-shell-scale.sh
+
+# UF46: native screenshot & screen-recording overlay toolbar, clipboard, toast & MP4.
+capture:
+    dbus-run-session -- bash ./scripts/test-capture.sh
+
 # Typed control socket protocol: handshake, errors, authorization and recovery.
 control-protocol:
     ./scripts/test-control-protocol.sh

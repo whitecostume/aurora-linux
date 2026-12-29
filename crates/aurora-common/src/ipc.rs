@@ -1156,6 +1156,12 @@ pub enum ShellEvent {
         edge: Option<(u32, i32)>,
         corridor: Option<u32>,
     },
+    RibbonEdge {
+        /// Output index while the pointer rests in the top reveal strip.
+        edge: Option<u32>,
+        /// Output index while the pointer stays within the revealed ribbon band.
+        corridor: Option<u32>,
+    },
 }
 
 /// The media keys the shell handles itself.

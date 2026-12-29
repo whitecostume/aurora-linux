@@ -75,6 +75,23 @@ impl SearchIme {
         }));
     }
 
+    pub fn sync_desktop(&mut self, popup: &crate::desktop::menu::Popup) {
+        let Some((field, cursor_rect)) = popup.ime_target() else {
+            self.disable_for(popup.layer.wl_surface());
+            return;
+        };
+        self.session.sync(Some(ImeTarget {
+            surface: popup.layer.wl_surface(),
+            field,
+            cursor_rect,
+            purpose: ImePurpose::Normal,
+        }));
+    }
+
+    pub fn preview(&self, field: &TextInput) -> Option<aurora_ui::ime::ImePreview> {
+        self.session.preview(field)
+    }
+
     pub fn is_entered(&self, surface: &wl_surface::WlSurface) -> bool {
         self.session.is_entered(surface)
     }
@@ -244,6 +261,14 @@ impl Dispatch<ZwpTextInputV3, ()> for Shell {
                 }) && let Err(error) = state.draw_drawer()
                 {
                     eprintln!("IME drawer redraw failed: {error:?}");
+                } else if let Some(p) = state
+                    .desktop
+                    .as_mut()
+                    .and_then(|d| d.popup.as_mut())
+                    .filter(|p| p.is_editing() && *p.layer.wl_surface() == surface)
+                {
+                    p.dirty = true;
+                    state.update_desktop();
                 }
             }
             ImeOutcome::Left { changed } => {
@@ -265,6 +290,15 @@ impl Dispatch<ZwpTextInputV3, ()> for Shell {
                     && let Err(error) = state.draw_drawer()
                 {
                     eprintln!("IME drawer redraw failed: {error:?}");
+                }
+                if let Some(p) = state
+                    .desktop
+                    .as_mut()
+                    .and_then(|d| d.popup.as_mut())
+                    .filter(|p| p.is_editing())
+                {
+                    p.dirty = true;
+                    state.update_desktop();
                 }
             }
             ImeOutcome::Ready { surface } => {
@@ -313,6 +347,19 @@ impl Dispatch<ZwpTextInputV3, ()> for Shell {
                     if let Err(error) = state.draw_drawer() {
                         eprintln!("IME drawer redraw failed: {error:?}");
                     }
+                } else if let Some(p) = state
+                    .desktop
+                    .as_mut()
+                    .and_then(|d| d.popup.as_mut())
+                    .filter(|p| *p.layer.wl_surface() == surface)
+                    && let Some(input) = p.edit_input_mut()
+                {
+                    let update = state.search_ime.session.apply_pending(input);
+                    if !update.any() {
+                        return;
+                    }
+                    p.dirty = true;
+                    state.update_desktop();
                 } else {
                     state.search_ime.session.discard_pending();
                 }

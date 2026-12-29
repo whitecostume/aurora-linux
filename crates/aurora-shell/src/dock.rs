@@ -368,12 +368,8 @@ pub(super) fn submit_with_effects(
             .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
         }
         for effect in effects {
-            let phys_bounds = crate::surface_scale::scale_rect(
-                effect.bounds.rect(),
-                scale_120,
-                width,
-                height,
-            );
+            let phys_bounds =
+                crate::surface_scale::scale_rect(effect.bounds.rect(), scale_120, width, height);
             aurora_text::shrink_region(shm_canvas, width, height, phys_bounds, effect.scale);
         }
         surface.wl_surface().damage_buffer(0, 0, width, height);

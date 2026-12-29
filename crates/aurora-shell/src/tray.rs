@@ -307,12 +307,7 @@ impl Shell {
             scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
-        let surface = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some(namespace),
-            Some(output),
-        );
+        let surface = self.create_layer_surface(qh, Layer::Overlay, Some(namespace), Some(output));
         surface.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM);
         surface.set_size(0, 0);
         surface.set_exclusive_zone(0);

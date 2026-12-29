@@ -18,6 +18,8 @@ After documentation changes merge into `main`, sync both languages to the separa
 | [docs/wiki/Home.zh-CN.md](Home.zh-CN.md) | `Home-zh-CN.md` |
 | [docs/install.md](../install.md) | `Installation-Guide.md` |
 | [docs/install.zh-CN.md](../install.zh-CN.md) | `安装指南.md` |
+| [docs/usage.md](../usage.md) | `User-Guide.md` |
+| [docs/usage.zh-CN.md](../usage.zh-CN.md) | `使用指南.md` |
 | [docs/developing.md](../developing.md) | `Developer-Guide.md` |
 | [docs/developing.zh-CN.md](../developing.zh-CN.md) | `开发指南.md` |
 
@@ -31,9 +33,11 @@ cp docs/wiki/Home.md ../aurora-linux-wiki/Home.md
 cp docs/wiki/Home.zh-CN.md ../aurora-linux-wiki/Home-zh-CN.md
 sed 's|(install\.zh-CN\.md)|(安装指南)|' docs/install.md > ../aurora-linux-wiki/Installation-Guide.md
 sed 's|(install\.md)|(Installation-Guide)|' docs/install.zh-CN.md > ../aurora-linux-wiki/安装指南.md
+sed -e 's|(usage\.zh-CN\.md)|(使用指南)|' -e 's|(install\.md)|(Installation-Guide)|' -e 's|(developing\.md)|(Developer-Guide)|' docs/usage.md > ../aurora-linux-wiki/User-Guide.md
+sed -e 's|(usage\.md)|(User-Guide)|' -e 's|(install\.zh-CN\.md)|(安装指南)|' -e 's|(developing\.zh-CN\.md)|(开发指南)|' docs/usage.zh-CN.md > ../aurora-linux-wiki/使用指南.md
 sed 's|(developing\.zh-CN\.md)|(开发指南)|' docs/developing.md > ../aurora-linux-wiki/Developer-Guide.md
 sed 's|(developing\.md)|(Developer-Guide)|' docs/developing.zh-CN.md > ../aurora-linux-wiki/开发指南.md
-git -C ../aurora-linux-wiki add -- Home.md Home-zh-CN.md Installation-Guide.md 安装指南.md Developer-Guide.md 开发指南.md
+git -C ../aurora-linux-wiki add -- Home.md Home-zh-CN.md Installation-Guide.md 安装指南.md User-Guide.md 使用指南.md Developer-Guide.md 开发指南.md
 git -C ../aurora-linux-wiki diff --cached --check
 git -C ../aurora-linux-wiki diff --cached
 ```

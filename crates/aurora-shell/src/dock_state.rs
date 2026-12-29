@@ -255,12 +255,7 @@ impl Shell {
         let layout = chrome::dock_for_output(self.dock_apps.len(), true, size, &self.settings.dock);
         let (width, height) = (layout.width, layout.height);
         let pool = SlotPool::new((width * height * 4) as usize, &self.shm)?;
-        let surface = self.create_layer_surface(
-            qh,
-            Layer::Top,
-            Some("aurora-dock"),
-            Some(output),
-        );
+        let surface = self.create_layer_surface(qh, Layer::Top, Some("aurora-dock"), Some(output));
         anchor_dock(&surface, &layout, self.settings.dock.reserve());
         surface.set_keyboard_interactivity(KeyboardInteractivity::None);
         let input_enabled = !self.output_is_fullscreen(output);
@@ -535,12 +530,8 @@ impl Shell {
             scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
-        let surface = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-app-menu"),
-            output,
-        );
+        let surface =
+            self.create_layer_surface(qh, Layer::Overlay, Some("aurora-app-menu"), output);
         surface.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM);
         surface.set_size(0, 0);
         surface.set_exclusive_zone(0);

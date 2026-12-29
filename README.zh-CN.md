@@ -20,6 +20,7 @@
 ## 快速开始
 
 - **体验极光。** 安装指南涵盖 x86-64 Live ISO 下载与校验、虚拟机与实机安装，以及系统回滚。 [安装指南](docs/install.zh-CN.md)
+- **日常使用。** 使用指南涵盖截图与录屏工具栏、桌面快捷键与常用功能说明。 [使用指南](docs/usage.zh-CN.md)
 - **从源码开发。** 开发者指南涵盖 Ubuntu 24.04 与 WSL2 环境、运行测试和构建镜像。可用 `just demo-session` 在嵌套会话中体验桌面。 [开发者指南](docs/developing.zh-CN.md)
 
 ### 选择 Live ISO

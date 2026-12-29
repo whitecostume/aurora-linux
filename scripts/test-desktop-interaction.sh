@@ -32,7 +32,7 @@ touch "$tmp/list/B.aurora-unknown" "$tmp/list/C.aurora-unknown"
 settings() {
     # The selection fixture uses Studio's 37 px rows. The maximize
     # assertion below targets the visible-Dock work area at (88,32).
-    printf '{"text_size":100,"hide_dock_on_maximize":false,"dock_pins":["org.aurora.Files"],"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s}\n' \
+    printf '{"text_size":100,"hide_dock_on_maximize":false,"hide_topbar_on_maximize":false,"dock_pins":["org.aurora.Files"],"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s}\n' \
         "$@" > "$XDG_CONFIG_HOME/aurora/settings.json"
 }
 settings true 2 true false

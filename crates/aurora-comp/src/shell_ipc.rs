@@ -39,26 +39,7 @@ impl App {
             .iter()
             .filter(|w| w.listed())
             .map(|w| {
-                let frame = w.frame_rect();
-                let out_pos = self
-                    .layout
-                    .outputs
-                    .get(w.output)
-                    .map_or(Point::from((0, 0)), |o| o.position);
-                WindowInfo {
-                    id: w.id,
-                    title: w.title.clone(),
-                    app_id: w.app_id.clone(),
-                    workspace: w.workspace,
-                    output: w.output as u32,
-                    active: Some(w.id) == active_id,
-                    minimized: w.minimized(),
-                    mru_rank: focus_ranks.get(&w.id).copied(),
-                    x: frame.loc.x - out_pos.x,
-                    y: frame.loc.y - out_pos.y,
-                    width: frame.size.w,
-                    height: frame.size.h,
-                }
+                crate::capture::window_info(self, w, active_id, focus_ranks.get(&w.id).copied())
             })
             .collect();
 
@@ -150,9 +131,14 @@ impl App {
                     if !published_area_applies(self.windows[index].output, area) {
                         continue;
                     }
+                    let normal = self.work_area_for_output(output);
                     let work = self.maximized_area(output);
                     if let ManagedWindow::Xdg(w) = &mut self.windows[index] {
-                        w.work_top = work.loc.y;
+                        w.work_top = if w.maximized {
+                            work.loc.y
+                        } else {
+                            normal.loc.y
+                        };
                     }
                     if !self.windows[index].maximized {
                         continue;

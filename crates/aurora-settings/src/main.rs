@@ -1178,6 +1178,7 @@ enum Action {
     ToggleTransparency,
     DockPosition(aurora_common::settings::DockPosition),
     ToggleDockAutoHide,
+    ToggleTopbarAutoHide,
     Accent(usize),
     /// Switch the interface language and persist it to `settings.json`.
     Language(Language),
@@ -6177,6 +6178,9 @@ impl App {
             Action::DockPosition(position) => self.settings.dock.position = position,
             Action::ToggleDockAutoHide => {
                 self.settings.dock.hide_on_maximize = !self.settings.dock.hide_on_maximize;
+            }
+            Action::ToggleTopbarAutoHide => {
+                self.settings.hide_topbar_on_maximize = !self.settings.hide_topbar_on_maximize;
             }
             Action::Accent(index) => self.settings.accent = index,
             // The language has to change before the redraw below, or the

@@ -1775,6 +1775,7 @@ impl App {
                     Action::DockPosition(position) =>
                         format!("dock-{position:?}").to_ascii_lowercase(),
                     Action::ToggleDockAutoHide => "dock".into(),
+                    Action::ToggleTopbarAutoHide => "topbar".into(),
                     Action::DefaultOpen(index) => format!("default-{index}"),
                     Action::DefaultPick(index, choice) =>
                         format!("default-{index}-candidate-{choice}"),

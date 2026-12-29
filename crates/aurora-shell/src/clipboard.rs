@@ -137,12 +137,7 @@ impl Shell {
                 .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             return self.draw_clipboard();
         }
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-clipboard"),
-            None,
-        );
+        let layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-clipboard"), None);
         // The layer spans the output so clicks outside the centered `.clip`
         // dismiss it without reaching the underlying application.
         layer.set_anchor(Anchor::LEFT | Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM);

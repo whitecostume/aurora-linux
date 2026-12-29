@@ -1573,6 +1573,10 @@ mod tests {
             active: false,
             minimized: false,
             mru_rank: rank,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
         }
     }
 

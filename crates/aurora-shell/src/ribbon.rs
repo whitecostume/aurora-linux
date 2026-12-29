@@ -8,6 +8,7 @@ pub(super) enum RibbonAction {
     Overview,
     TrayItem(usize),
     TrayOverflow,
+    StopRecording,
     Ime,
     Clock,
     Ai,
@@ -34,6 +35,10 @@ pub(super) struct Ribbon {
     pub(super) pool: SlotPool,
     pub(super) width: u32,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
+    pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
+    pub(super) auto_hidden: bool,
+    pub(super) revealed: bool,
+    pub(super) reveal_at: Option<Instant>,
     pub(super) configured: bool,
     /// Click targets on this ribbon.
     pub(super) regions: Vec<(Region, RibbonAction)>,
@@ -43,6 +48,12 @@ pub(super) struct Ribbon {
     /// Matched-geometry sliding capsule for the active workspace chip
     /// (`Motion Spec v2` §4.2: `SNAPPY` `SpringRect`).
     pub(super) ws_capsule: Option<aurora_motion::SpringRect>,
+}
+
+impl Drop for Ribbon {
+    fn drop(&mut self) {
+        Shell::destroy_surface_anim(self.anim.take());
+    }
 }
 
 impl Ribbon {
@@ -107,6 +118,7 @@ impl Shell {
         layer.set_size(0, METRICS.topbar_h as u32);
         layer.set_exclusive_zone(METRICS.topbar_h);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let anim = self.create_surface_anim(layer.wl_surface(), AnimTarget::Ribbon, qh);
         layer.commit();
         let pool = SlotPool::new(
             (RIBBON_FALLBACK_WIDTH * METRICS.topbar_h as u32 * 4) as usize,
@@ -121,6 +133,10 @@ impl Shell {
             pool,
             width: RIBBON_FALLBACK_WIDTH,
             acrylic: None,
+            anim,
+            auto_hidden: false,
+            revealed: true,
+            reveal_at: None,
             configured: false,
             regions: Vec::new(),
             workspace_regions: Vec::new(),
@@ -220,7 +236,7 @@ impl Shell {
         // radius 6, margin-right 4 (6 px total before clock with `.c-right` gap 2).
         let ime_lang = self.ime_status.lang_label.clone();
         let ime_net = self.ime_status.net_active;
-        let ime_open = self.ime_popup.is_some();
+        let ime_open = self.ime_popup.as_ref().is_some_and(|p| !p.closing);
         let ime_lang_style =
             TextStyle::new(11.0 * scale, 15.0 * scale, "Inter").weight(aurora_text::WEIGHT_LABEL);
         let ime_net_style =
@@ -723,6 +739,60 @@ impl Shell {
         dump.rect("ribbon.ime", ime_pill.rect());
         ribbon_regions.push((ime_pill, RibbonAction::Ime));
 
+        // UF46: live screen-recording timer capsule (`.rec-pill`, screenshot-v1.html).
+        if let Some(rec) = self.recording.as_ref() {
+            let elapsed = rec.elapsed_text();
+            let rec_style =
+                TextStyle::new(10.0 * scale, 13.0 * scale, "JetBrains Mono").weight(WEIGHT_STRONG);
+            let time_w =
+                self.ribbon_text
+                    .width(&elapsed, rec_style, TextColor::rgba(255, 255, 255, 255));
+            let pill_h = 22;
+            let pill_w = 7 + 7 + 6 + time_w + 6 + 9 + 8;
+            let pill_x = (ime_pill_x - pill_w - 8)
+                .max((layout.overview.x + layout.overview.width) as i32 + 8);
+            let pill_y = (height - pill_h) / 2;
+            let rec_region = Region::new(pill_x, pill_y, pill_w, pill_h);
+            let rec_bg = if theme.dark {
+                [0xFF, 0x45, 0x3A, 255]
+            } else {
+                [0xD9, 0x2D, 0x20, 255]
+            };
+            let mut pill = SceneNode::new(ids.next(), region_rect(rec_region))
+                .with_name("ribbon.recording")
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new("button", "recording"));
+            pill.radius = 11.0;
+            pill.fill = Some(Fill::Solid(rec_bg));
+            // Pulsing white dot (`7×7`).
+            let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(7, (pill_h - 7) / 2, 7, 7));
+            dot.radius = 3.5;
+            dot.fill = Some(Fill::Solid([255, 255, 255, 255]));
+            pill.children.push(dot);
+            // Stop square (`9×9`, radius `2`).
+            let mut stop = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(pill_w - 8 - 9, (pill_h - 9) / 2, 9, 9),
+            );
+            stop.radius = 2.0;
+            stop.fill = Some(Fill::Solid([255, 255, 255, 235]));
+            pill.children.push(stop);
+            root.children.push(pill);
+            push_label(
+                &mut root,
+                &mut ids,
+                "recording.timer",
+                &elapsed,
+                rec_style,
+                TextColor::rgba(255, 255, 255, 255),
+                Region::new(pill_x + 20, pill_y, time_w + 4, pill_h),
+                true,
+            );
+            dump.rect("ribbon.recording", rec_region.rect());
+            ribbon_regions.push((rec_region, RibbonAction::StopRecording));
+        }
+
         if ime_net {
             let badge_h = 16;
             let badge_x = ime_pill_x + 8 + ime_lang_w + 5;
@@ -996,8 +1066,15 @@ impl Shell {
         );
         ribbon_regions.push((avatar_hit_region, RibbonAction::Avatar));
 
-        // Fullscreen fade + feedback tint/press effects.
-        let fade = self.chrome_opacity(&self.ribbons[index].output);
+        // Fullscreen fade + auto-hide fallback when surface_anim is absent.
+        let hidden_fallback = self.ribbons[index].auto_hidden
+            && !self.ribbons[index].revealed
+            && self.ribbons[index].anim.is_none();
+        let fade = if hidden_fallback {
+            0.0
+        } else {
+            self.chrome_opacity(&self.ribbons[index].output)
+        };
         let fonts = self.ribbon_text.engine();
         let Some(ribbon) = self.ribbons.get_mut(index) else {
             return Ok(());
@@ -1058,6 +1135,9 @@ impl Shell {
                 if let Err(err) = self.open_tray_overflow(&output, anchor_right_x, cap, qh) {
                     eprintln!("could not open tray overflow: {err:#}");
                 }
+            }
+            RibbonAction::StopRecording => {
+                self.stop_recording();
             }
             RibbonAction::Ime => {
                 let output = self.ribbons[index].output.clone();

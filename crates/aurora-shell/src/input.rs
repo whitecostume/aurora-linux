@@ -27,6 +27,15 @@ impl PointerHandler for Shell {
             }
             let x = event.position.0;
             let y = event.position.1;
+
+            if self
+                .capture
+                .as_ref()
+                .is_some_and(|c| &event.surface == c.surface.wl_surface())
+            {
+                self.handle_capture_pointer(event.kind.clone(), x, y);
+                continue;
+            }
             let scene_hint = dock::snapshot_for(&event.surface)
                 .map(|snap| snap.cursor_at(x.round() as i32, y.round() as i32))
                 .unwrap_or(aurora_ui::CursorHint::Default);
@@ -304,11 +313,17 @@ impl PointerHandler for Shell {
                                 })
                         });
                         if let Some((app_id, notification_id, action_id)) = invoked {
-                            self.queue_command(ShellCommand::InvokeNotificationAction {
-                                app_id,
-                                notification_id,
-                                action_id,
-                            });
+                            if let Some(path) = action_id.strip_prefix("aurora-open:") {
+                                crate::capture::open_capture_file(Path::new(path));
+                            } else if let Some(path) = action_id.strip_prefix("aurora-folder:") {
+                                crate::capture::open_capture_folder(Path::new(path));
+                            } else {
+                                self.queue_command(ShellCommand::InvokeNotificationAction {
+                                    app_id,
+                                    notification_id,
+                                    action_id,
+                                });
+                            }
                             self.start_toast_close(index);
                         } else if self
                             .toasts
@@ -876,6 +891,10 @@ impl KeyboardHandler for Shell {
 
 impl Shell {
     pub(super) fn handle_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent) {
+        if self.capture.is_some() {
+            self.handle_capture_key(event);
+            return;
+        }
         if self.desktop_key(&event, qh) {
             return;
         }

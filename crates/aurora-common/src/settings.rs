@@ -44,6 +44,9 @@ pub struct Settings {
     pub high_contrast: bool,
     pub text_size: TextSize,
     pub dock: DockSettings,
+    /// Hide the top ribbon while a window is maximized and reclaim its 32 px
+    /// band for the maximized window, revealing it on top-edge dwell.
+    pub hide_topbar_on_maximize: bool,
     pub clipboard_history: bool,
     /// Which wallpaper the desktop draws. `Auto` follows `dark`.
     #[serde(deserialize_with = "compatible_enum")]
@@ -609,6 +612,7 @@ impl Default for Settings {
             fullscreen_vrr: false,
             reduce_motion: false,
             dock: DockSettings::default(),
+            hide_topbar_on_maximize: true,
             reduce_transparency: false,
             high_contrast: false,
             text_size: TextSize::default(),

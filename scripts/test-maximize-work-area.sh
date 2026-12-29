@@ -40,7 +40,7 @@ TMP="$(mktemp -d /tmp/aurora-maximize.XXXXXX)"
 export AURORA_SESSION_FILE="$TMP/session.json"
 export XDG_CONFIG_HOME="$TMP/config"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
-printf '{"hide_dock_on_maximize":false}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"hide_dock_on_maximize":false,"hide_topbar_on_maximize":false}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 COMP_PID=""
 CLIENT_PID=""
 

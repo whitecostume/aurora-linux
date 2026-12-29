@@ -193,25 +193,24 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
                 y,
                 width,
                 height,
-            } => match crate::capture::screencopy_region(
-                state,
-                &output,
-                Some((x, y, width, height)),
-            ) {
-                Some(region) => {
-                    init_screencopy_frame(data_init, frame, region, overlay_cursor != 0)
+            } => {
+                match crate::capture::screencopy_region(state, &output, Some((x, y, width, height)))
+                {
+                    Some(region) => {
+                        init_screencopy_frame(data_init, frame, region, overlay_cursor != 0)
+                    }
+                    None => {
+                        let frame = data_init.init(
+                            frame,
+                            ScreencopyFrameData {
+                                region: Rectangle::from_size(Size::from((0, 0))),
+                                overlay_cursor: false,
+                            },
+                        );
+                        frame.failed();
+                    }
                 }
-                None => {
-                    let frame = data_init.init(
-                        frame,
-                        ScreencopyFrameData {
-                            region: Rectangle::from_size(Size::from((0, 0))),
-                            overlay_cursor: false,
-                        },
-                    );
-                    frame.failed();
-                }
-            },
+            }
             ScreencopyManagerRequest::Destroy => {}
             _ => {}
         }

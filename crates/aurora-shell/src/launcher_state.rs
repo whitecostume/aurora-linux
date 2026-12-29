@@ -293,12 +293,8 @@ impl Shell {
             return Ok(());
         }
 
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-launcher"),
-            output.as_ref(),
-        );
+        let layer =
+            self.create_layer_surface(qh, Layer::Overlay, Some("aurora-launcher"), output.as_ref());
         let (overlay_w, overlay_h) = match mode {
             // The application list is a Launchpad-style fullscreen grid.
             OverlayMode::Apps => output_size,

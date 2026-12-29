@@ -2,7 +2,7 @@
 //! No timer: directory changes, input and output configuration drive frames.
 mod grid;
 mod interaction;
-mod menu;
+pub(super) mod menu;
 mod model;
 mod touch;
 pub(super) mod transfer;
@@ -188,7 +188,9 @@ impl Shell {
 
     pub(super) fn dismiss_desktop(&mut self) {
         if let Some(d) = &mut self.desktop {
-            d.popup = None;
+            if let Some(p) = d.popup.take() {
+                self.search_ime.disable_for(p.layer.wl_surface());
+            }
             d.cancel();
         }
     }
@@ -197,6 +199,7 @@ impl Shell {
         let Some(d) = self.desktop.as_mut() else {
             return;
         };
+        let prev_popup_surface = d.popup.as_ref().map(|p| p.layer.wl_surface().clone());
         if d.watch
             .as_ref()
             .is_some_and(|fd| wake::drain_changes(fd).unwrap_or(true))
@@ -206,13 +209,24 @@ impl Shell {
         if let Some(mut p) = d.popup.take() {
             if p.ready
                 && p.dirty
-                && let Err(err) = p.draw(d, &self.settings, self.ribbon_text.engine())
+                && let Err(err) = p.draw(
+                    d,
+                    &self.settings,
+                    self.ribbon_text.engine(),
+                    &self.search_ime,
+                )
             {
+                self.search_ime.disable_for(p.layer.wl_surface());
                 d.dirty = true;
                 eprintln!("desktop popup failed: {err:#}");
             } else {
+                if p.ready {
+                    self.search_ime.sync_desktop(&p);
+                }
                 d.popup = Some(p);
             }
+        } else if let Some(surface) = prev_popup_surface {
+            self.search_ime.disable_for(&surface);
         }
         if !d.dirty || d.size.0 <= 0 || d.size.1 <= 0 {
             return;

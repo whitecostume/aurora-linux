@@ -401,7 +401,6 @@ impl XdgWindow {
         }
     }
 
-    #[cfg(feature = "test-hooks")]
     pub fn frame_rect(&self) -> Rectangle<i32, Logical> {
         Rectangle::new(self.position, self.frame_size())
     }
@@ -574,6 +573,13 @@ impl ManagedWindow {
         self.position = position;
         self.snapped = false;
         true
+    }
+
+    pub fn frame_rect(&self) -> Rectangle<i32, Logical> {
+        match self {
+            Self::Xdg(w) => w.frame_rect(),
+            Self::X11(w) => w.frame_rect(),
+        }
     }
 
     pub fn request_close(&self) {

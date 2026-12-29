@@ -157,12 +157,7 @@ impl Shell {
         let screen_w = self.screen_size.0 as i32;
         let (x, top) = calendar::panel_origin(screen_w);
 
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-calendar"),
-            None,
-        );
+        let layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-calendar"), None);
         layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
         layer.set_size((calendar::WIDTH + shadow * 2) as u32, surface_height as u32);
         // The margin is measured from the output's right edge, while the panel

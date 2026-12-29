@@ -418,6 +418,38 @@ impl View<'_> {
                     .translate((16. * z - 2.) * progress, 0.),
             );
         let switch = self.control("dock", action, switch);
+        let topbar_on = s.hide_topbar_on_maximize;
+        let topbar_action = Action::ToggleTopbarAutoHide;
+        let topbar_progress = paint.switches.position(topbar_action.clone(), topbar_on);
+        let topbar_switch = row()
+            .size(36. * z, 34f32.max(26. * z))
+            .px(4. * z + 1.)
+            .radius(18.)
+            .border(
+                if topbar_on {
+                    self.t.focus
+                } else {
+                    self.t.hairline
+                },
+                1.,
+            )
+            .bg(if topbar_on {
+                self.t.accent
+            } else {
+                self.t.card_hover()
+            })
+            .child(
+                E::box_()
+                    .size(12. * z, 12. * z)
+                    .radius(6. * z)
+                    .bg(if topbar_on {
+                        self.t.on_accent
+                    } else {
+                        self.t.text_2
+                    })
+                    .translate((16. * z - 2.) * topbar_progress, 0.),
+            );
+        let topbar_switch = self.control("topbar", topbar_action, topbar_switch);
         let detail = match s.dock.position {
             Left => Key::HideDockOnMaximizeDetail,
             Bottom => Key::DockBottomDetail,
@@ -456,6 +488,12 @@ impl View<'_> {
                 line(Key::DockSize, None, range),
                 rule(),
                 line(Key::HideDockOnMaximize, Some(detail), switch),
+                rule(),
+                line(
+                    Key::HideTopbarOnMaximize,
+                    Some(Key::HideTopbarOnMaximizeDetail),
+                    topbar_switch,
+                ),
             ]),
             false,
         )

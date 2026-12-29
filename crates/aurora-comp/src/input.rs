@@ -622,6 +622,7 @@ impl App {
             }
         }
         self.update_dock_edge(location);
+        self.update_ribbon_edge(location);
         let mut x11_dnd_target: Option<u32> = None;
         let focus = if let Some((surface, origin, _)) = self.layer_hit(location) {
             Some((surface, origin.to_f64()))

@@ -1496,9 +1496,7 @@ impl App {
         if let ManagedWindow::X11(w) = &self.windows[index] {
             return self.set_x11_maximized(index, !w.maximized);
         }
-        // Maximize fills the output's *usable* area, not the whole desktop and
-        // not the whole output: the ribbon and the Dock must stay visible.
-        // Resolved before the mutable borrow of the window starts.
+        let normal_area = self.work_area_for_window(index);
         let work_area = self.maximized_area(self.windows[index].output);
         let reduce_motion = self.settings.reduce_motion;
         let window = self.windows[index].xdg_mut();
@@ -1509,18 +1507,17 @@ impl App {
         );
 
         if window.maximized {
-            // Older session files remember whether a window was maximized, but
-            // have no copy of its pre-maximize size. Such a window must still
-            // be able to leave maximized mode after reopening.
+            // Fall back to a centered default when an older session lacks restore bounds.
             let (position, size) = window.restore.take().unwrap_or_else(|| {
-                let width = (work_area.size.w - 2 * BORDER).clamp(1, 800);
-                let height = (work_area.size.h - FRAME_TOP - BORDER).clamp(1, 520);
-                let x = work_area.loc.x + (work_area.size.w - width - 2 * BORDER) / 2;
-                let y = work_area.loc.y + (work_area.size.h - height - FRAME_TOP - BORDER) / 2;
+                let width = (normal_area.size.w - 2 * BORDER).clamp(1, 800);
+                let height = (normal_area.size.h - FRAME_TOP - BORDER).clamp(1, 520);
+                let x = normal_area.loc.x + (normal_area.size.w - width - 2 * BORDER) / 2;
+                let y = normal_area.loc.y + (normal_area.size.h - height - FRAME_TOP - BORDER) / 2;
                 (Point::from((x, y)), Size::from((width, height)))
             });
             window.maximized = false;
             window.snapped = false;
+            window.work_top = normal_area.loc.y;
             window.set_geometry(position, size, window.decorated(), reduce_motion);
             window.toplevel.with_pending_state(|state| {
                 state.size = Some(size);
@@ -1539,6 +1536,7 @@ impl App {
             ));
             window.maximized = true;
             window.snapped = false;
+            window.work_top = work_area.loc.y;
             window.set_geometry(work_area.loc, size, window.decorated(), reduce_motion);
             window.toplevel.with_pending_state(|state| {
                 state.size = Some(size);
@@ -1652,8 +1650,13 @@ impl App {
             }
             let output = self.windows[index].output;
             let area = self.work_area_for_output(output);
+            let max_top = self.maximized_area(output).loc.y;
             let window = self.windows[index].xdg_mut();
-            window.work_top = area.loc.y;
+            window.work_top = if window.maximized {
+                max_top
+            } else {
+                area.loc.y
+            };
             if window.fullscreen {
                 let rect = self.layout.outputs[output].rect();
                 let resize = window.content_size != rect.size;

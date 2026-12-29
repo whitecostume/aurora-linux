@@ -9,10 +9,40 @@
 use smithay::{
     output::Output,
     reexports::wayland_server::protocol::wl_output::WlOutput,
-    utils::{Buffer as BufferCoord, Point, Rectangle, Size, Transform},
+    utils::{Buffer as BufferCoord, Point, Rectangle, Size},
 };
 
 use crate::App;
+
+/// Build a `WindowInfo` snapshot entry including output-local logical frame
+/// bounds for UF46 window-snap capture.
+pub(super) fn window_info(
+    state: &App,
+    w: &crate::window::ManagedWindow,
+    active_id: Option<u64>,
+    mru_rank: Option<usize>,
+) -> aurora_common::ipc::WindowInfo {
+    let frame = w.frame_rect();
+    let out_pos = state
+        .layout
+        .outputs
+        .get(w.output)
+        .map_or(Point::from((0, 0)), |o| o.position);
+    aurora_common::ipc::WindowInfo {
+        id: w.id,
+        title: w.title.clone(),
+        app_id: w.app_id.clone(),
+        workspace: w.workspace,
+        output: w.output as u32,
+        active: Some(w.id) == active_id,
+        minimized: w.minimized(),
+        mru_rank,
+        x: frame.loc.x - out_pos.x,
+        y: frame.loc.y - out_pos.y,
+        width: frame.size.w,
+        height: frame.size.h,
+    }
+}
 
 /// Resolve a Wayland `wl_output` resource to its index in `state.layout.outputs`.
 pub(super) fn output_index_for_resource(state: &App, output: &WlOutput) -> usize {
@@ -93,7 +123,8 @@ pub(super) fn screencopy_region(
         state.layout.max_scale()
     };
     let output_source = state.layout.output_source(index, scene_scale);
-    let full_scene = state.output_size().to_buffer(1, Transform::Normal);
+    let phys = state.output_size().to_physical_precise_round(scene_scale);
+    let full_scene = Size::from((phys.w, phys.h));
     map_capture_region(output_source, full_scene, scene_scale, logical_region)
 }
 
@@ -108,7 +139,10 @@ mod tests {
         let full = Size::from((2160, 1350));
         assert_eq!(
             map_capture_region(src, full, 1.5, None),
-            Some(Rectangle::new(Point::from((0, 0)), Size::from((2160, 1350))))
+            Some(Rectangle::new(
+                Point::from((0, 0)),
+                Size::from((2160, 1350))
+            ))
         );
         // Logical 680x420 at (380, 180) -> physical 1020x630 at (570, 270).
         assert_eq!(

@@ -693,13 +693,27 @@ impl App {
 
     pub(super) fn maximized_area(&self, index: usize) -> Rectangle<i32, Logical> {
         let mut work = self.work_area_for_output(index);
+        let output = self.layout.outputs[index.min(self.layout.outputs.len() - 1)].rect();
         if self.settings.dock.hide_on_maximize {
-            let output = self.layout.outputs[index.min(self.layout.outputs.len() - 1)].rect();
             work.size.w = output.size.w;
             work.size.h = (output.loc.y + output.size.h - work.loc.y).max(1);
             work.loc.x = output.loc.x;
         }
+        if self.settings.hide_topbar_on_maximize {
+            let bottom = work.loc.y + work.size.h;
+            work.loc.y = output.loc.y;
+            work.size.h = (bottom - work.loc.y).max(1);
+        }
         work
+    }
+
+    pub(super) fn refit_maximized_windows(&mut self) {
+        for index in 0..self.windows.len() {
+            if self.windows[index].maximized {
+                let work = self.maximized_area(self.windows[index].output);
+                self.fit_maximized(index, work, self.settings.reduce_motion);
+            }
+        }
     }
 
     pub(super) fn fit_maximized(
@@ -712,6 +726,7 @@ impl App {
             return self.set_x11_maximized(index, true);
         }
         let window = self.windows[index].xdg_mut();
+        window.work_top = work.loc.y;
         let decorated = window.decorated();
         let inset = frame_size_for(Size::from((0, 0)), if decorated { 1.0 } else { 0.0 });
         let size = Size::from((

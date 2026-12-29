@@ -394,12 +394,7 @@ impl Shell {
             self.close_ai_modal();
         }
         let (width, height) = self.screen_size;
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-ai-modal"),
-            None,
-        );
+        let layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-ai-modal"), None);
         // The scrim must cover the whole output. An unanchored surface with an
         // explicit size can be composited as a centred rectangle (which is
         // what the first screenshot showed); all four anchors plus 0x0 asks

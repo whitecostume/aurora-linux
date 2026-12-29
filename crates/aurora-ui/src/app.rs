@@ -1673,7 +1673,12 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
                 .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
             offer.accept_mime_type(offer.serial, has_uri.then(|| "text/uri-list".to_string()));
             if has_uri {
-                offer.set_actions(DndAction::Copy, DndAction::Copy);
+                let preferred = if self.modifiers.ctrl {
+                    DndAction::Copy
+                } else {
+                    DndAction::Move
+                };
+                offer.set_actions(DndAction::Move | DndAction::Copy, preferred);
             }
             self.with_ctx(|app, ctx| app.on_own_drag_motion(ctx, x, y, true));
             self.flush_clipboard();

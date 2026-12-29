@@ -268,9 +268,8 @@ impl VideoEncoder {
         }
 
         // GStreamer fallback (openh264 / vp8enc in Fedora bootc image).
-        let caps = format!(
-            "video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1"
-        );
+        let caps =
+            format!("video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1");
         let pipeline = if ext == "webm" {
             vec![
                 "-q",
@@ -739,7 +738,7 @@ fn serve_pipewire(latest: Arc<Mutex<Vec<u8>>>, width: i32, height: i32, fps: u32
             spa::param::format::MediaType::Video
         ),
         spa::pod::property!(
-            spa::param::format::MediaSubtype,
+            spa::param::format::FormatProperties::MediaSubtype,
             Id,
             spa::param::format::MediaSubtype::Raw
         ),

@@ -620,9 +620,15 @@ fn read_item(conn: &Connection, reg: &Registration) -> Result<Option<TrayItem>> 
         .or_else(|| prop_string(&props, "Title"))
         .or_else(|| (!id.is_empty()).then(|| id.clone()))
         .unwrap_or_else(|| reg.bus_name.clone());
-    let icon_name = prop_string(&props, "IconName");
+    let attention_name = (status == ItemStatus::NeedsAttention)
+        .then(|| prop_string(&props, "AttentionIconName"))
+        .flatten();
+    let attention_pixmap = (status == ItemStatus::NeedsAttention)
+        .then(|| props.get("AttentionIconPixmap").and_then(parse_icon_pixmap))
+        .flatten();
+    let icon_name = attention_name.or_else(|| prop_string(&props, "IconName"));
     let icon_theme_path = prop_string(&props, "IconThemePath");
-    let pixmap = props.get("IconPixmap").and_then(parse_icon_pixmap);
+    let pixmap = attention_pixmap.or_else(|| props.get("IconPixmap").and_then(parse_icon_pixmap));
     let menu_path = props.get("Menu").and_then(|value| {
         OwnedObjectPath::try_from(value.clone())
             .ok()

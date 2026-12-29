@@ -55,7 +55,7 @@ run_scene() {
     mkdir -p "$config/aurora"
     # Pin the visible Dock for the (88,32) maximized work-area reference.
     if [[ "$name" == "maximized" ]]; then
-        printf '{"hide_dock_on_maximize":false,"text_size":100}\n' >"$config/aurora/settings.json"
+        printf '{"hide_dock_on_maximize":false,"hide_topbar_on_maximize":false,"text_size":100}\n' >"$config/aurora/settings.json"
     elif [[ "$theme" == "light" ]]; then
         printf '{"dark":false,"text_size":100}\n' >"$config/aurora/settings.json"
     else

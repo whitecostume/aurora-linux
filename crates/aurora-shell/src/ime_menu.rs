@@ -278,6 +278,9 @@ pub(super) struct ImePopup {
     surface: LayerSurface,
     pool: SlotPool,
     acrylic: Option<OrgAuroraAcrylicV1>,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
+    anchor_norm: (f64, f64),
+    pub(super) closing: bool,
     anchor_right_x: i32,
     size: (u32, u32),
     scale: f32,
@@ -315,8 +318,38 @@ impl Shell {
     }
 
     pub(super) fn close_ime_menu(&mut self) {
+        let reduce = self.settings.reduce_motion;
+        if let Some(popup) = self.ime_popup.as_mut()
+            && !reduce
+            && !popup.closing
+            && let Some(a) = popup.anim.as_ref()
+        {
+            popup.closing = true;
+            popup
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            a.animate_transform(
+                0.0,
+                -4.0,
+                0.94,
+                0.94,
+                popup.anchor_norm.0,
+                popup.anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+            popup.surface.commit();
+            self.dirty = true;
+            return;
+        }
+        self.drop_ime_menu_immediate();
+    }
+
+    pub(super) fn drop_ime_menu_immediate(&mut self) {
         if let Some(popup) = self.ime_popup.take() {
             Self::destroy_overlay_acrylic(popup.acrylic);
+            Self::destroy_surface_anim(popup.anim);
             self.dirty = true;
         }
     }
@@ -327,10 +360,11 @@ impl Shell {
         anchor_right_x: i32,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
-        if self.ime_popup.is_some() {
+        if self.ime_popup.as_ref().is_some_and(|p| !p.closing) {
             self.close_ime_menu();
             return Ok(());
         }
+        self.drop_ime_menu_immediate();
         self.close_tray_menu();
         self.close_app_menu();
         self.close_dock_windows();
@@ -412,12 +446,8 @@ impl Shell {
         let card = self.measure_ime_menu_card(&entries, anchor_right_x, size, scale);
         let pool = SlotPool::new((size.0 * size.1 * 4).max(4) as usize, &self.shm)
             .context("creating IME menu shm pool")?;
-        let surface = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-ime-menu"),
-            Some(output),
-        );
+        let surface =
+            self.create_layer_surface(qh, Layer::Overlay, Some("aurora-ime-menu"), Some(output));
         surface.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM);
         surface.set_size(0, 0);
         surface.set_exclusive_zone(-1);
@@ -431,12 +461,37 @@ impl Shell {
             card.height,
             11.0,
         );
+        let anchor_norm = (
+            (f64::from(anchor_right_x) / f64::from(size.0.max(1))).clamp(0.0, 1.0),
+            (card.y / f64::from(size.1.max(1))).clamp(0.0, 1.0),
+        );
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::ImePopup, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            a.set_from_transform(0.0, -4.0, 0.94, 0.94, anchor_norm.0, anchor_norm.1);
+            a.set_from_opacity(0.0);
+            a.animate_transform(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                anchor_norm.0,
+                anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+        }
         surface.commit();
 
         self.ime_popup = Some(ImePopup {
             surface,
             pool,
             acrylic,
+            anim,
+            anchor_norm,
+            closing: false,
             anchor_right_x,
             size,
             scale,
@@ -678,7 +733,7 @@ impl Shell {
     }
 
     pub(super) fn ime_menu_pointer(&mut self, event: &PointerEvent) {
-        let Some(popup) = self.ime_popup.as_mut() else {
+        let Some(popup) = self.ime_popup.as_mut().filter(|p| !p.closing) else {
             return;
         };
         let (x, y) = event.position;
@@ -711,7 +766,7 @@ impl Shell {
     }
 
     pub(super) fn ime_menu_key(&mut self, keysym: Keysym) -> bool {
-        let Some(popup) = self.ime_popup.as_mut() else {
+        let Some(popup) = self.ime_popup.as_mut().filter(|p| !p.closing) else {
             return false;
         };
         match keysym {

@@ -883,12 +883,8 @@ impl Shell {
             .map(|(r, _)| r.background())
             .chain([launcher.close.background()]);
         for effect in launcher.feedback.effects(&theme, controls) {
-            let phys_bounds = crate::surface_scale::scale_rect(
-                effect.bounds.rect(),
-                scale_120,
-                phys_w,
-                phys_h,
-            );
+            let phys_bounds =
+                crate::surface_scale::scale_rect(effect.bounds.rect(), scale_120, phys_w, phys_h);
             aurora_text::shrink_region(shm_canvas, phys_w, phys_h, phys_bounds, effect.scale);
         }
         launcher

@@ -136,7 +136,9 @@ impl Shell {
             self.chrome_input_enabled.push(true);
         }
         for index in 0..self.ribbons.len() {
-            let wanted = !self.output_is_fullscreen(&self.ribbons[index].output);
+            let ribbon = &self.ribbons[index];
+            let wanted = !self.output_is_fullscreen(&ribbon.output)
+                && (!ribbon.auto_hidden || ribbon.revealed);
             if self.chrome_input_enabled[index] == wanted {
                 continue;
             }
@@ -245,6 +247,88 @@ impl Shell {
             self.set_chrome_acrylic_enabled();
         }
         changed || animating
+    }
+
+    /// macOS-style top-bar auto-hide when a window is maximized:
+    /// - Hide when maximized on this output (unless fullscreen or locked).
+    /// - Reveal after dwelling briefly (`300 ms`) at the top edge (`y < 4 px`).
+    /// - Stay revealed while the pointer remains in the top corridor or any
+    ///   ribbon-anchored popover/menu is open.
+    /// - Slide down/up smoothly via `OrgAuroraSurfaceAnimV1` (`SpringSnappy`).
+    pub(super) fn tick_ribbon_reveal(&mut self, now: Instant) -> bool {
+        const DWELL: Duration = Duration::from_millis(300);
+        let popup_open = self.calendar.as_ref().is_some_and(|c| !c.closing)
+            || self.session_menu.is_some()
+            || self.tray.popup.as_ref().is_some_and(|p| !p.closing)
+            || self.ime_popup.as_ref().is_some_and(|p| !p.closing)
+            || self.workspace_popup.as_ref().is_some_and(|p| !p.closing)
+            || self.drawer.as_ref().is_some_and(|d| !d.closing)
+            || self.clip_popover.as_ref().is_some_and(|p| !p.closing);
+        let reduce_motion = self.settings.reduce_motion;
+        let mut changed = false;
+        for index in 0..self.ribbons.len() {
+            let fullscreen = self.output_is_fullscreen(&self.ribbons[index].output);
+            let ribbon = &mut self.ribbons[index];
+            let output = ribbon.output_index;
+            let hide = self.settings.hide_topbar_on_maximize
+                && self.maximized_outputs.contains(&output)
+                && !fullscreen
+                && !self.clip_locked;
+            let at_edge = self.ribbon_edge == Some(output);
+            let in_corridor = self.ribbon_corridor == Some(output);
+            if !hide || !at_edge || ribbon.revealed {
+                ribbon.reveal_at = None;
+            } else if ribbon.reveal_at.is_none() {
+                ribbon.reveal_at = Some(now + DWELL);
+            }
+            let dwell = ribbon.reveal_at.is_some_and(|deadline| now >= deadline);
+            let stay = ribbon.auto_hidden && ribbon.revealed && (in_corridor || popup_open);
+            let want_revealed = !hide || dwell || stay || popup_open;
+            if ribbon.auto_hidden != hide || ribbon.revealed != want_revealed {
+                ribbon.auto_hidden = hide;
+                if ribbon.revealed != want_revealed {
+                    ribbon.revealed = want_revealed;
+                    if want_revealed {
+                        ribbon.reveal_at = None;
+                    }
+                    let dy = if want_revealed {
+                        0.0
+                    } else {
+                        -f64::from(METRICS.topbar_h)
+                    };
+                    let opacity = if want_revealed { 1.0 } else { 0.0 };
+                    if let Some(a) = ribbon.anim.as_ref() {
+                        if reduce_motion {
+                            a.set_from_transform(0.0, dy, 1.0, 1.0, 0.5, 0.0);
+                            a.set_from_opacity(opacity);
+                        } else {
+                            a.animate_transform(
+                                0.0,
+                                dy,
+                                1.0,
+                                1.0,
+                                0.5,
+                                0.0,
+                                AnimCurve::SpringSnappy,
+                                0,
+                            );
+                            a.animate_opacity(
+                                opacity,
+                                AnimCurve::EaseStandard,
+                                if want_revealed { 140 } else { 160 },
+                            );
+                        }
+                        ribbon.surface.commit();
+                    }
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.apply_chrome_input_regions();
+            self.set_chrome_acrylic_enabled();
+        }
+        changed
     }
 
     /// Build the fullscreen capsule for the app that just went fullscreen.

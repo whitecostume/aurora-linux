@@ -54,6 +54,7 @@ pub(crate) struct Popup {
     mode: Mode,
     actions: Vec<(Action, Rect)>,
     current: Option<Action>,
+    ime_rect: Option<[i32; 4]>,
 }
 
 impl Drop for Popup {
@@ -149,6 +150,7 @@ impl Shell {
             mode,
             actions: Vec::new(),
             current,
+            ime_rect: None,
         });
         Ok(())
     }
@@ -196,6 +198,9 @@ impl Shell {
             return Ok(());
         };
         let popup = d.popup.take();
+        if let Some(p) = popup.as_ref() {
+            self.search_ime.disable_for(p.layer.wl_surface());
+        }
         let paths = d.paths();
         let dir = d.dir.clone();
         d.clicked = None;
@@ -498,11 +503,30 @@ impl Popup {
         matches!(self.mode,Mode::Edit{index,..} if index==i)
     }
 
+    pub(crate) fn is_editing(&self) -> bool {
+        matches!(self.mode, Mode::Edit { .. })
+    }
+
+    pub(crate) fn edit_input_mut(&mut self) -> Option<&mut TextInput> {
+        match &mut self.mode {
+            Mode::Edit { input, .. } => Some(input),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ime_target(&self) -> Option<(&TextInput, [i32; 4])> {
+        match (&self.mode, self.ime_rect) {
+            (Mode::Edit { input, .. }, Some(rect)) => Some((input, rect)),
+            _ => None,
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         d: &Desktop,
         settings: &Settings,
         fonts: &aurora_text::TextRenderer,
+        ime: &crate::search_ime::SearchIme,
     ) -> Result<()> {
         use Action::*;
         use OrderingKey::*;
@@ -522,6 +546,8 @@ impl Popup {
             }
             b
         };
+        let edit_metrics = std::rc::Rc::new(std::cell::Cell::new(None::<(i32, f32)>));
+        self.ime_rect = None;
         let style = TextStyle::new(12. * s, 18. * s, "Inter");
         match &mut self.mode {
             Mode::Menu { at, file, sort } => {
@@ -730,14 +756,22 @@ impl Popup {
                     radius: 5.,
                     padding: 4.,
                 };
-                let mut edit = input.clone();
+                let active_ime = ime.is_entered(self.layer.wl_surface());
+                let (mut edit, preedit_range) =
+                    if active_ime && let Some(preview) = ime.preview(input) {
+                        (preview.field, Some(preview.preedit_range))
+                    } else {
+                        (input.clone(), None)
+                    };
+                let density = self.scene.scale_factor();
+                let metrics_cell = edit_metrics.clone();
                 root = root.child(
                     super::view::anchored(r)
                         .padding(72., 0., 0., 0.)
                         .child(button(
                             Apply,
                             E::custom(move |ids, bounds, fonts| {
-                                aurora_ui::scene::text_input_node(
+                                let (node, caret_x) = aurora_ui::scene::text_input_node_at_scale(
                                     ids,
                                     bounds,
                                     fonts.unwrap(),
@@ -745,9 +779,12 @@ impl Popup {
                                     &field,
                                     true,
                                     "",
-                                    None,
+                                    preedit_range.clone(),
                                     Some("desktop.rename"),
-                                )
+                                    density,
+                                );
+                                metrics_cell.set(Some((caret_x, edit.scroll())));
+                                node
                             })
                             .h(16.8 * s + 6.),
                         )),
@@ -755,6 +792,15 @@ impl Popup {
             }
         }
         let layout = layout_to_scene(root, w, h, Some(fonts));
+        if let Some((caret_x, scroll)) = edit_metrics.get() {
+            if let Mode::Edit { input, .. } = &mut self.mode {
+                input.set_scroll(scroll);
+            }
+            if let Some(box_r) = layout.rect("desktop.rename") {
+                let cx = (box_r.left + caret_x).clamp(box_r.left, box_r.right.max(box_r.left));
+                self.ime_rect = Some([cx, box_r.top, 1, box_r.height().max(1)]);
+            }
+        }
         if let Some(r) = layout.rect("desktop.panel") {
             if let Some(a) = &self.acrylic {
                 a.set_region(

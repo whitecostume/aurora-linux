@@ -326,12 +326,7 @@ impl Shell {
         }
 
         let (width, height) = self.drawer_size();
-        let veil_layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-veil"),
-            None,
-        );
+        let veil_layer = self.create_layer_surface(qh, Layer::Overlay, Some("aurora-veil"), None);
         // Anchored on all four sides, so the compositor assigns the whole
         // output: layer-shell requires a 0x0 requested size in that case, and
         // asking for the output size here is a protocol error that kills the
@@ -364,12 +359,8 @@ impl Shell {
             configured: false,
         });
 
-        let layer = self.create_layer_surface(
-            qh,
-            Layer::Overlay,
-            Some("aurora-smart-centre"),
-            None,
-        );
+        let layer =
+            self.create_layer_surface(qh, Layer::Overlay, Some("aurora-smart-centre"), None);
         // Anchored TOP|RIGHT|BOTTOM with height 0 asks the compositor to fill
         // the vertical space, which is what "full height" means for a layer
         // surface. A zero height is legal only when both vertical edges are

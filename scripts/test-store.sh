@@ -181,7 +181,7 @@ wait_for_queue() {
 
 expect() { grep -Eq -- "$1" "$TMP/app.log" || fail "missing state: $1"; }
 appearance() {
-    python3 -c 'import json,sys; print(json.dumps({"text_size": 100, "hide_dock_on_maximize": False} | json.loads(sys.argv[1])))' "$1" \
+    python3 -c 'import json,sys; print(json.dumps({"text_size": 100, "hide_dock_on_maximize": False, "hide_topbar_on_maximize": False} | json.loads(sys.argv[1])))' "$1" \
         > "$XDG_CONFIG_HOME/aurora/settings.json"
 }
 
