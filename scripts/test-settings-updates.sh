@@ -32,11 +32,12 @@ cat >"$TMP/bootc" <<'FAKE'
 set -eu
 case "${1:-} ${2:-}" in
     "status --json")
-        printf '{"status":{"booted":{"image":{"version":"aurora-41.20261201"}},"staged":null}}\n'
+        printf '{"status":{"booted":{"image":{"version":"v0.0.5-beta.11"}},"staged":null}}\n'
         ;;
     "upgrade --check")
         if [[ -f "$0.fail" ]]; then echo offline >&2; exit 2; fi
         echo "Update available for: docker://ghcr.io/whitecostume/aurora:beta"
+        echo "  Version: v0.0.5-beta.12"
         exit 0
         ;;
     *) exit 0 ;;
@@ -98,6 +99,7 @@ probe() {
 }
 status=$(probe CheckSystem)
 grep -q '"update_available":true' <<<"$status"
+grep -q '"available":"v0.0.5-beta.12"' <<<"$status"
 grep -q '"flatpak_checked":false' <<<"$status"
 touch "$TMP/bootc.fail"
 status=$(probe CheckApps)

@@ -1030,10 +1030,23 @@ impl Shell {
     }
 
     pub(super) fn activate_drawer(&mut self, action: DrawerAction, qh: &QueueHandle<Self>) {
+        use aurora_common::ipc::SoundEvent;
         match action {
-            DrawerAction::Close => self.close_drawer(),
+            DrawerAction::Close => {
+                self.play_sound(SoundEvent::MenuClose, None);
+                self.close_drawer();
+            }
             // Sliders need either a pointer position or an adjustment key.
             DrawerAction::Slider(_) => {}
+            DrawerAction::Tab(_)
+            | DrawerAction::AiFocus
+            | DrawerAction::Dnd
+            | DrawerAction::Dark
+            | DrawerAction::Switch(_) => {}
+            _ => self.play_sound(SoundEvent::ButtonClick, None),
+        }
+        match action {
+            DrawerAction::Close | DrawerAction::Slider(_) => {}
             DrawerAction::Tab(index) => {
                 if let Some(tab) = chrome::DrawerTab::CHOICES.get(index)
                     && let Some(drawer) = self.drawer.as_mut()

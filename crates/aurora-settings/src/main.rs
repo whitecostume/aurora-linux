@@ -755,6 +755,7 @@ struct AppUpdates {
 struct UpdateInfo {
     phase: String,
     current: Option<String>,
+    available: Option<String>,
     staged: Option<String>,
     update_available: bool,
     apps: AppUpdates,
@@ -868,6 +869,7 @@ impl UpdateInfo {
         Self {
             phase: "unknown".to_string(),
             current: about_view::release_version(None),
+            available: None,
             staged: None,
             update_available: false,
             apps: AppUpdates::default(),
@@ -905,7 +907,13 @@ impl UpdateInfo {
             }
             "rebooting" => tr::Key::Rebooting,
             "failed" => tr::Key::UpdateFailed,
-            _ if self.update_available => tr::Key::UpdateAvailable,
+            _ if self.update_available => {
+                let detail = match &self.available {
+                    Some(version) => tr::one(tr::Key::AvailableVersionIs, version),
+                    None => current,
+                };
+                return (tr::t(tr::Key::UpdateAvailable), detail);
+            }
             _ if self.unchecked => tr::Key::SystemUnchecked,
             _ => tr::Key::SystemUpToDate,
         };
@@ -1013,6 +1021,9 @@ impl UpdateInfo {
                 .unwrap_or("unknown")
                 .to_string(),
             current: about_view::release_version(value.get("current").and_then(|v| v.as_str())),
+            available: about_view::available_release_version(
+                value.get("available").and_then(|v| v.as_str()),
+            ),
             staged: value
                 .get("staged")
                 .and_then(|value| value.as_str())
@@ -6079,6 +6090,87 @@ impl App {
     }
 
     fn activate_action(&mut self, action: Action, keyboard: bool) {
+        use aurora_common::ipc::{SoundEvent, emit_sound_event};
+        let sound_event = match &action {
+            Action::Sound(_)
+            | Action::Range(_)
+            | Action::KeyTest
+            | Action::NavFocus
+            | Action::NetworkPromptField
+            | Action::Hardware(hardware::Control::Field(_))
+            | Action::Account(accounts::Control::Field(_)) => None,
+            Action::Tab(tab) => (*tab != self.tab).then_some(SoundEvent::TabSwitch),
+            Action::Accessibility(accessibility::Control::TextSize) => Some(SoundEvent::MenuOpen),
+            Action::ToggleResolution => Some(if self.resolution.focus.is_some() {
+                SoundEvent::MenuClose
+            } else {
+                SoundEvent::MenuOpen
+            }),
+            Action::Accessibility(accessibility::Control::Contrast) => {
+                Some(if !self.settings.high_contrast {
+                    SoundEvent::ToggleOn
+                } else {
+                    SoundEvent::ToggleOff
+                })
+            }
+            Action::Accessibility(accessibility::Control::Motion) | Action::ToggleMotion => {
+                Some(if !self.settings.reduce_motion {
+                    SoundEvent::ToggleOn
+                } else {
+                    SoundEvent::ToggleOff
+                })
+            }
+            Action::Accessibility(accessibility::Control::Transparency)
+            | Action::ToggleTransparency => Some(if !self.settings.reduce_transparency {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::ToggleFullscreenVrr => Some(if !self.settings.fullscreen_vrr {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::ToggleDockAutoHide => Some(if !self.settings.dock.hide_on_maximize {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::ToggleTopbarAutoHide => Some(if !self.settings.hide_topbar_on_maximize {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::MouseNaturalScroll => Some(if !self.settings.pointer.mouse_natural_scroll {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::PointerNaturalScroll => Some(if !self.settings.pointer.natural_scroll {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::PointerTapToClick => Some(if !self.settings.pointer.tap_to_click {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::PointerTouchpadGestures => Some(if !self.settings.pointer.touchpad_gestures {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            Action::PointerNaturalGestures => Some(if !self.settings.pointer.natural_gestures {
+                SoundEvent::ToggleOn
+            } else {
+                SoundEvent::ToggleOff
+            }),
+            _ => Some(SoundEvent::ButtonClick),
+        };
+        if let Some(event) = sound_event {
+            emit_sound_event(event, None);
+        }
         let previous = self.settings.clone();
         let device_to_refocus =
             if keyboard && self.tab == Tab::Bluetooth && reflow::enabled(self.settings.text_size) {

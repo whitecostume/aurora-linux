@@ -158,6 +158,7 @@ dock-unavailable = プレビューなし
 dock-minimized = 最小化
 dock-workspace = ワークスペース { $arg0 }
 dock-empty = 開いているウィンドウはありません
+dock-empty-trash = ゴミ箱を空にする
 
 desktop-new = 新規フォルダー
 desktop-terminal = ここで端末を開く

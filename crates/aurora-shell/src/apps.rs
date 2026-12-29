@@ -436,6 +436,13 @@ impl Shell {
     }
 
     pub(super) fn launch_action(&mut self, action: LauncherAction) {
+        self.play_sound(
+            match &action {
+                LauncherAction::Category(_) => aurora_common::ipc::SoundEvent::TabSwitch,
+                _ => aurora_common::ipc::SoundEvent::ButtonClick,
+            },
+            None,
+        );
         match action {
             LauncherAction::Settings => self.launch_app_id("org.aurora.Settings"),
             LauncherAction::SettingPage(index) => {

@@ -138,6 +138,9 @@ impl CalendarApp {
     }
 
     fn activate(&mut self, control: Control, keyboard: bool, ctx: &mut AppContext<'_>) {
+        if !matches!(control, Control::Field(_)) {
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::ButtonClick, None);
+        }
         // Enter in a text field submits the form without moving its focus to
         // the Save button, so validation can leave the caret in that field.
         let submitting_field =

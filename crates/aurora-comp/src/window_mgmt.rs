@@ -2464,6 +2464,10 @@ impl App {
         // keep the window open to show a confirmation modal; once the client
         // actually closes, `toplevel_destroyed` plays the `ClosingWindow`
         // fade-out from the cached window texture.
+        self.send_shell_event(ShellEvent::Sound {
+            event: aurora_common::ipc::SoundEvent::MenuClose,
+            volume_hint: None,
+        });
         self.windows[index].request_close();
     }
 

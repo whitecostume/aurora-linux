@@ -341,6 +341,58 @@ SHELL_PID=""
 grep -q "ime menu: selected keyboard-us" "$TMP/shell-select.log"
 grep -q '"chinese_active":false' "$XDG_RUNTIME_DIR/aurora-ime-status.json"
 
+# Re-open `aurora-ime-menu` while English (`keyboard-us`) is active and verify
+# Chinese-only punctuation/script toggles are omitted.
+SOCKET_EN_MENU="wayland-ime-en-menu-$$"
+RUST_LOG="aurora_comp=info,smithay=error" \
+    "$BIN/aurora-comp" \
+    --backend headless \
+    --no-xwayland \
+    --size 1440x900 \
+    --socket "$SOCKET_EN_MENU" \
+    --refresh 30 \
+    --test-click-frame 60 \
+    --test-click "${IME_CX},${IME_CY}" \
+    --screenshot "$OUT_DIR/ribbon-ime-menu-en-dark.png" \
+    --screenshot-frame 110 \
+    --exit-after-frames 130 \
+    >"$TMP/comp-en-menu.log" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET_EN_MENU" ]] && break
+    sleep 0.05
+done
+WAYLAND_DISPLAY="$SOCKET_EN_MENU" AURORA_LAYOUT_DUMP=1 AURORA_PERF_OSD=0 \
+    AURORA_ASSET_DIR="$ROOT/resources/assets" \
+    "$BIN/aurora-shell" >"$TMP/shell-en-menu.log" 2>&1 &
+SHELL_PID=$!
+
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$SHELL_PID" 2>/dev/null || true
+wait "$SHELL_PID" 2>/dev/null || true
+SHELL_PID=""
+
+test -s "$OUT_DIR/ribbon-ime-menu-en-dark.png"
+python3 - "$TMP/shell-menu.log" "$TMP/shell-en-menu.log" <<'PY'
+import re, sys
+
+def parse(path):
+    text = open(path, encoding="utf-8", errors="ignore").read()
+    menu = list(re.finditer(r"layout name=ime\.menu x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text))
+    assert menu, f"missing ime.menu in {path}"
+    rows = sorted({int(m.group(1)) for m in re.finditer(r"layout name=ime\.menu\.row\.(\d+) ", text)})
+    seps = sorted({int(m.group(1)) for m in re.finditer(r"layout name=ime\.menu\.sep\.(\d+) ", text)})
+    return tuple(map(int, menu[-1].groups())), rows, seps
+
+zh_menu, zh_rows, zh_seps = parse(sys.argv[1])
+en_menu, en_rows, en_seps = parse(sys.argv[2])
+assert len(en_rows) == len(zh_rows) - 2, (zh_rows, en_rows)
+assert len(en_seps) == 1 and len(zh_seps) == 2, (zh_seps, en_seps)
+assert en_menu[3] < zh_menu[3], (zh_menu, en_menu)
+PY
+
 # ---- 5c. Live focus-gated floating capsule (`aurora-ime-capsule`) ---------
 # Verify the capsule stays hidden when no text input is focused, and appears
 # at the bottom-right corner as soon as a text-input-v3 field gains focus.

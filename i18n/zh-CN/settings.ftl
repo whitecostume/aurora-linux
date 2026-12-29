@@ -414,6 +414,7 @@ apps-updatable = { $arg0 } 个应用可更新
 image-up-to-date = 系统镜像已是最新。
 system-up-to-date = 系统镜像已是最新
 current-image-is = 当前镜像：{ $arg0 }
+available-version-is = 可用版本：{ $arg0 }
 unknown-image = 未知镜像
 apps-check-failed = 部分应用更新未能检查，请重试。
 current-system = 当前系统

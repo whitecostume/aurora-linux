@@ -1117,8 +1117,10 @@ impl Shell {
         index: usize,
         qh: &QueueHandle<Self>,
     ) {
+        use aurora_common::ipc::SoundEvent;
         match action {
             RibbonAction::TrayItem(slot) => {
+                self.play_sound(SoundEvent::ButtonClick, None);
                 if let Some(key) = self.tray.items.get(slot).map(|item| item.key.clone()) {
                     let output = self.ribbons[index].output.clone();
                     let anchor_right_x = (region.x + region.width).round() as i32;
@@ -1128,6 +1130,7 @@ impl Shell {
                 }
             }
             RibbonAction::TrayOverflow => {
+                self.play_sound(SoundEvent::MenuOpen, None);
                 let output = self.ribbons[index].output.clone();
                 let width = self.ribbons[index].width.max(1) as i32;
                 let cap = chrome::app_tray_inline_cap(width);
@@ -1137,9 +1140,18 @@ impl Shell {
                 }
             }
             RibbonAction::StopRecording => {
+                self.play_sound(SoundEvent::ButtonClick, None);
                 self.stop_recording();
             }
             RibbonAction::Ime => {
+                self.play_sound(
+                    if self.ime_popup.is_some() {
+                        SoundEvent::MenuClose
+                    } else {
+                        SoundEvent::MenuOpen
+                    },
+                    None,
+                );
                 let output = self.ribbons[index].output.clone();
                 let anchor_right_x = (region.x + region.width).round() as i32;
                 if let Err(err) = self.toggle_ime_menu(&output, anchor_right_x, qh) {
@@ -1147,6 +1159,7 @@ impl Shell {
                 }
             }
             RibbonAction::Workspace(workspace) => {
+                self.play_sound(SoundEvent::ButtonClick, None);
                 let output = Some(self.output_index(&self.ribbons[index].output));
                 self.queue_command(ShellCommand::SwitchWorkspace {
                     index: workspace,
@@ -1154,16 +1167,19 @@ impl Shell {
                 });
             }
             RibbonAction::Search => {
+                self.play_sound(SoundEvent::ButtonClick, None);
                 let output = self.ribbons[index].output.clone();
                 if let Err(err) = self.toggle_launcher_on(OverlayMode::Apps, Some(output), qh) {
                     eprintln!("overlay toggle failed: {err:?}");
                 }
             }
             RibbonAction::Overview => {
+                self.play_sound(SoundEvent::ButtonClick, None);
                 let output = Some(self.output_index(&self.ribbons[index].output));
                 self.queue_command(ShellCommand::ToggleOverview { output });
             }
             RibbonAction::Ai => {
+                self.play_sound(SoundEvent::MenuOpen, None);
                 if let Err(err) = self.open_drawer(chrome::DrawerTab::Ai, qh) {
                     eprintln!("drawer open failed: {err:?}");
                 }
@@ -1177,22 +1193,29 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|calendar| !calendar.closing)
                 {
+                    self.play_sound(SoundEvent::MenuClose, None);
                     self.close_calendar();
-                } else if let Err(err) = self.open_calendar(qh) {
-                    eprintln!("calendar open failed: {err:?}");
+                } else {
+                    self.play_sound(SoundEvent::MenuOpen, None);
+                    if let Err(err) = self.open_calendar(qh) {
+                        eprintln!("calendar open failed: {err:?}");
+                    }
                 }
             }
             RibbonAction::Wifi | RibbonAction::Volume | RibbonAction::Battery => {
+                self.play_sound(SoundEvent::MenuOpen, None);
                 if let Err(err) = self.open_drawer(chrome::DrawerTab::Quick, qh) {
                     eprintln!("drawer open failed: {err:?}");
                 }
             }
             RibbonAction::Notifications => {
+                self.play_sound(SoundEvent::MenuOpen, None);
                 if let Err(err) = self.open_drawer(chrome::DrawerTab::Notifications, qh) {
                     eprintln!("drawer open failed: {err:?}");
                 }
             }
             RibbonAction::Avatar => {
+                self.play_sound(SoundEvent::MenuOpen, None);
                 let output = self.ribbons[index].output.clone();
                 if let Err(err) = self.open_session_menu(&output, qh) {
                     eprintln!("session menu failed: {err:?}");

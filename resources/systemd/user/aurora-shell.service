@@ -1,7 +1,7 @@
 [Unit]
 Description=Aurora desktop shell
 PartOf=aurora-session.target
-After=graphical-session.target
+After=graphical-session.target pipewire.service pipewire-pulse.service wireplumber.service
 Before=aurora-session.target
 
 [Service]

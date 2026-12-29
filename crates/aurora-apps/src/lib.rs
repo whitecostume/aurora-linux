@@ -612,19 +612,22 @@ impl Registry {
     /// (the file manager's Open With dialog) must be able to tell "configured"
     /// from "merely plausible".
     pub fn configured_default_app(&self, mime: &str) -> Option<&AppEntry> {
-        let id = configured_default(mime)?;
         // `mimeapps.list` stores desktop-file names (`org.gnome.Editor.desktop`)
-        // while `AppEntry::id` is the stem. Accept both, so a default set by
-        // another desktop is found and files written before the suffix was
-        // honoured still resolve.
-        let entry = self
-            .get(&id)
-            .or_else(|| self.get(id.strip_suffix(".desktop").unwrap_or(&id)))?;
-        entry
-            .mime_types
-            .iter()
-            .any(|claimed| claimed == mime)
-            .then_some(entry)
+        // while `AppEntry::id` is the stem. Walk every configured file and
+        // semicolon-separated fallback id in spec order so an uninstalled user
+        // preference does not shadow the image's system defaults.
+        for id in configured_defaults(mime) {
+            let Some(entry) = self
+                .get(&id)
+                .or_else(|| self.get(id.strip_suffix(".desktop").unwrap_or(&id)))
+            else {
+                continue;
+            };
+            if entry.mime_types.iter().any(|claimed| claimed == mime) {
+                return Some(entry);
+            }
+        }
+        None
     }
 
     /// The application that should open `mime`, following
@@ -652,9 +655,9 @@ impl Registry {
             .output()
             && output.status.success()
         {
-            let mime = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !mime.is_empty() && mime.contains('/') {
-                return mime;
+            let raw = String::from_utf8_lossy(&output.stdout);
+            if let Some(resolved) = refine_detected_mime(path, &raw) {
+                return resolved;
             }
         }
         mime_from_extension(path)
@@ -800,11 +803,14 @@ pub fn mime_from_extension(path: &Path) -> String {
         .unwrap_or("");
     let mime = match extension {
         "txt" | "log" | "md" | "conf" | "cfg" | "ini" => "text/plain",
+        "csv" => "text/csv",
         "html" | "htm" => "text/html",
         "css" => "text/css",
         "js" | "mjs" => "text/javascript",
         "json" => "application/json",
         "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
         "pdf" => "application/pdf",
         "rtf" => "application/rtf",
         "doc" | "dot" => "application/msword",
@@ -843,6 +849,9 @@ pub fn mime_from_extension(path: &Path) -> String {
         "py" => "text/x-python",
         "c" => "text/x-csrc",
         "h" => "text/x-chdr",
+        "cpp" | "cc" | "cxx" => "text/x-c++src",
+        "hpp" | "hh" | "hxx" => "text/x-c++hdr",
+        "java" => "text/x-java",
         "sh" => "application/x-shellscript",
         "desktop" => "application/x-desktop",
         "appimage" => "application/vnd.appimage",
@@ -881,9 +890,38 @@ fn user_data_dir() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
 }
 
+/// Refine a MIME type returned by `xdg-mime query filetype`.
+///
+/// Empty files have no magic bytes, so `shared-mime-info` reports
+/// `application/x-zerosize` (and `file --mime-type` reports `inode/x-empty`).
+/// Legacy encodings like GBK or UTF-16LE with NUL bytes can also be reported as
+/// `application/octet-stream`. In those generic cases, prefer a specific
+/// extension-derived type (e.g. `3.txt` -> `text/plain`) while leaving unknown
+/// extensions untouched so unhandled files still surface the Open With flow.
+fn refine_detected_mime(path: &Path, raw: &str) -> Option<String> {
+    let mime = raw.split(';').next().unwrap_or("").trim();
+    if mime.is_empty() || !mime.contains('/') {
+        return None;
+    }
+    if matches!(
+        mime,
+        "application/x-zerosize" | "inode/x-empty" | "application/octet-stream"
+    ) {
+        let by_ext = mime_from_extension(path);
+        if by_ext != "application/octet-stream" {
+            return Some(by_ext);
+        }
+    }
+    Some(mime.to_string())
+}
+
 /// `[Default Applications]` from the user's `mimeapps.list`, then the system
 /// one. `AURORA_MIMEAPPS` points at a fixture in tests.
 pub fn configured_default(mime: &str) -> Option<String> {
+    configured_defaults(mime).into_iter().next()
+}
+
+fn configured_defaults(mime: &str) -> Vec<String> {
     let mut files = Vec::new();
     if let Some(path) = env::var_os("AURORA_MIMEAPPS") {
         files.push(PathBuf::from(path));
@@ -898,19 +936,22 @@ pub fn configured_default(mime: &str) -> Option<String> {
         files.push(PathBuf::from("/usr/share/applications/mimeapps.list"));
         files.push(PathBuf::from("/usr/local/share/applications/mimeapps.list"));
     }
+    let mut ids = Vec::new();
     for file in files {
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        if let Some(id) = default_from_mimeapps(&text, mime) {
-            return Some(id);
-        }
+        ids.extend(defaults_from_mimeapps(&text, mime));
     }
-    None
+    ids
 }
 
 /// Pick the default id for `mime` out of a `mimeapps.list` body.
 pub fn default_from_mimeapps(text: &str, mime: &str) -> Option<String> {
+    defaults_from_mimeapps(text, mime).into_iter().next()
+}
+
+fn defaults_from_mimeapps(text: &str, mime: &str) -> Vec<String> {
     let mut in_defaults = false;
     for line in text.lines() {
         let line = line.trim();
@@ -927,14 +968,15 @@ pub fn default_from_mimeapps(text: &str, mime: &str) -> Option<String> {
         if key.trim() != mime {
             continue;
         }
-        // `id1;id2;` — the first entry wins.
+        // `id1;id2;` — try each entry in order per the mimeapps spec.
         return value
             .split(';')
             .map(str::trim)
-            .find(|id| !id.is_empty())
-            .map(str::to_string);
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
     }
-    None
+    Vec::new()
 }
 
 enum Parsed {
@@ -2465,6 +2507,72 @@ mod tests {
         assert!(
             content.contains("[Added Associations]\ntext/plain=org.example.Editor.desktop;"),
             "other sections must be preserved: {content}"
+        );
+    }
+
+    #[test]
+    fn empty_txt_file_refines_zerosize_to_text_plain() {
+        assert_eq!(
+            refine_detected_mime(
+                Path::new("/home/u/Desktop/3.txt"),
+                "application/x-zerosize\n"
+            ),
+            Some("text/plain".to_string())
+        );
+        assert_eq!(
+            refine_detected_mime(Path::new("/home/u/Desktop/3.txt"), "inode/x-empty"),
+            Some("text/plain".to_string())
+        );
+        assert_eq!(
+            refine_detected_mime(
+                Path::new("/home/u/Desktop/gbk.txt"),
+                "application/octet-stream"
+            ),
+            Some("text/plain".to_string())
+        );
+        assert_eq!(
+            refine_detected_mime(
+                Path::new("/home/u/Desktop/3.txt"),
+                "text/plain; charset=utf-8"
+            ),
+            Some("text/plain".to_string())
+        );
+        // Unknown empty files must stay unhandled so the Open With dialog still opens.
+        assert_eq!(
+            refine_detected_mime(
+                Path::new("/home/u/Desktop/B.aurora-unknown"),
+                "application/x-zerosize"
+            ),
+            Some("application/x-zerosize".to_string())
+        );
+    }
+
+    #[test]
+    fn configured_default_app_falls_through_missing_entries() {
+        let Some(dir) =
+            isolated_mimeapps("tests::configured_default_app_falls_through_missing_entries")
+        else {
+            return;
+        };
+        let apps = dir.join("apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        write_entry(
+            &apps,
+            "aurora-editor",
+            "Type=Application\nName=Text Editor\nExec=/usr/bin/aurora-editor %f\nMimeType=text/plain;\n",
+        );
+        let mimeapps = dir.join("mimeapps.list");
+        std::fs::write(
+            &mimeapps,
+            "[Default Applications]\ntext/plain=missing.app.desktop;aurora-editor.desktop;\n",
+        )
+        .unwrap();
+        let registry = Registry::load_from(&[apps], None);
+        assert_eq!(
+            registry
+                .configured_default_app("text/plain")
+                .map(|entry| entry.id.as_str()),
+            Some("aurora-editor")
         );
     }
 

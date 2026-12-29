@@ -176,6 +176,7 @@ dock-unavailable = Просмотр недоступен
 dock-minimized = Свёрнуто
 dock-workspace = Стол { $arg0 }
 dock-empty = Нет открытых окон
+dock-empty-trash = Очистить корзину
 
 desktop-new = Новая папка
 desktop-terminal = Открыть терминал здесь

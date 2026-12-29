@@ -226,6 +226,9 @@ impl Shell {
     }
 
     pub(super) fn activate_calendar(&mut self, control: CalendarControl, keyboard: bool) {
+        if control != CalendarControl::Events {
+            self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
+        }
         if control == CalendarControl::Open {
             self.close_calendar();
             self.launch_app_id(aurora_common::calendar::APP_ID);

@@ -201,7 +201,7 @@ render "$HOME_OUT" \
 grep -q "files-state click directory=$HOME_DIR error=ok prompt=none" "$LAST_APP_LOG" \
     || fail "返回到主目录 did not navigate to HOME"
 # The home listing's first row is back where the list starts, not an error.
-home_rows="$(ink "$HOME_OUT" 500x40+320+200 500)"
+home_rows="$(ink "$HOME_OUT" 500x65+320+200 500)"
 (( home_rows > 40 )) || fail "the home listing drew no rows after the error ($home_rows px)"
 
 # ---- 4. permission error copy (only when the test is not root) ------------
@@ -229,43 +229,17 @@ fi
 EMPTY_OUT="$OUT_DIR/frame-files-empty.png"
 rm -f "$EMPTY_OUT"
 render "$EMPTY_OUT" \
-    "AURORA_FILES_START=$EMPTY AURORA_FILES_DUMP_STATE=1" \
+    "AURORA_FILES_START=$EMPTY AURORA_FILES_CLICK=new-folder AURORA_FILES_DUMP_STATE=1" \
     empty
 
 grep -q "files-empty-heading 此文件夹为空" "$LAST_APP_LOG" \
-    || fail "the empty folder kept its design heading"
-grep -q "files-state-actions new-folder" "$LAST_APP_LOG" \
-    || fail "the empty folder has no 新建文件夹 button"
+    || fail "the empty folder lost its heading"
+grep -q "files-state-actions none" "$LAST_APP_LOG" \
+    || fail "the empty folder card should not expose a duplicate new-folder button"
+! grep -q "prompt=new-folder" "$LAST_APP_LOG" \
+    || fail "clicking new-folder in the empty folder card opened a prompt"
 empty_ink="$(ink "$EMPTY_OUT" 400x150+386+350 300)"
 (( empty_ink > 160 )) || fail "the empty folder card drew almost nothing ($empty_ink px)"
-
-# The 新建文件夹 button must answer the pointer like the sidebar/toolbar
-# buttons do: the card-hover token is one step brighter than the window
-# surface the resting button uses.
-HOVER_OUT="$OUT_DIR/frame-files-empty-hover.png"
-rm -f "$HOVER_OUT"
-render "$HOVER_OUT" \
-    "AURORA_FILES_START=$EMPTY AURORA_FILES_HOVER=state:new-folder" \
-    empty-hover
-resting="$(mean "$EMPTY_OUT" 60x18+555+460)"
-hovered="$(mean "$HOVER_OUT" 60x18+555+460)"
-awk -v resting="$resting" -v hovered="$hovered" \
-    'BEGIN { exit !(hovered > resting + 0.0005) }' \
-    || fail "the new-folder button has no hover fill ($resting vs $hovered)"
-
-# ---- 6. the empty folder's new-folder button opens the prompt -------------
-EMPTY_CLICK_OUT="$OUT_DIR/frame-files-empty-prompt.png"
-rm -f "$EMPTY_CLICK_OUT"
-render "$EMPTY_CLICK_OUT" \
-    "AURORA_FILES_START=$EMPTY AURORA_FILES_CLICK=new-folder AURORA_FILES_DUMP_STATE=1" \
-    empty-click
-
-grep -q "files-state click directory=$EMPTY error=ok prompt=new-folder" "$LAST_APP_LOG" \
-    || fail "新建文件夹 did not open the new-folder prompt"
-# The prompt card is 520x130 centred in the window; its title and field are
-# drawn over the dimmed list.
-prompt_ink="$(ink "$EMPTY_CLICK_OUT" 400x100+280+350 300)"
-(( prompt_ink > 100 )) || fail "the new-folder prompt drew no text ($prompt_ink px)"
 
 # ---- 7. the empty trash keeps its own copy and has no create button -------
 TRASH_DATA="$TMP/trash-data"
@@ -348,4 +322,4 @@ grep -q "files-state-size 980x620" "$LAST_APP_LOG" \
 ref_empty="$(ink "$REF_EMPTY" 420x165+600+407 300)"
 (( ref_empty > 160 )) || fail "the reference empty card drew almost nothing ($ref_empty px)"
 
-echo "Files states test passed: $ERROR_OUT (ENOTDIR card, danger glyph, retry+home), $RETRY_OUT (retry), $HOME_OUT (go home), $EMPTY_OUT (empty card, 新建文件夹), $EMPTY_CLICK_OUT (new-folder prompt), $TRASH_OUT (empty trash has no create button), $ERROR_LIGHT / $EMPTY_LIGHT (light cards), $REF_ERROR / $REF_EMPTY (980x620 reference)"
+echo "Files states test passed: $ERROR_OUT (ENOTDIR card, danger glyph, retry+home), $RETRY_OUT (retry), $HOME_OUT (go home), $EMPTY_OUT (empty card without duplicate button), $TRASH_OUT (empty trash has no create button), $ERROR_LIGHT / $EMPTY_LIGHT (light cards), $REF_ERROR / $REF_EMPTY (980x620 reference)"

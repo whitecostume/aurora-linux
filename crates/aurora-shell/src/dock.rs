@@ -13,7 +13,7 @@ use aurora_scene::{
 
 pub(super) struct IdGen(pub(super) u64);
 
-fn trash_has_items() -> bool {
+pub(super) fn trash_has_items() -> bool {
     let dir = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)

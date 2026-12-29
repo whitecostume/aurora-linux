@@ -414,6 +414,7 @@ apps-updatable = Доступно обновлений приложений: { $
 image-up-to-date = Системный образ обновлён.
 system-up-to-date = Образ системы актуален
 current-image-is = Текущий образ: { $arg0 }
+available-version-is = Доступная версия: { $arg0 }
 unknown-image = Неизвестный образ
 apps-check-failed = Не удалось проверить обновления некоторых приложений. Повторите попытку.
 current-system = Текущая система

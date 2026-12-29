@@ -158,6 +158,7 @@ dock-unavailable = 预览不可用
 dock-minimized = 已最小化
 dock-workspace = 工作区 { $arg0 }
 dock-empty = 没有打开的窗口
+dock-empty-trash = 清空回收站
 
 desktop-new = 新建文件夹
 desktop-terminal = 在此打开终端

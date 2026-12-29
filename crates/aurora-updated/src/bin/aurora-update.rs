@@ -157,9 +157,12 @@ fn print_status(status: &UpdateStatus, json: bool) -> Result<()> {
     println!(
         "update:  {}",
         if status.update_available {
-            "available"
+            match &status.available {
+                Some(version) => format!("available ({version})"),
+                None => "available".to_string(),
+            }
         } else {
-            "up to date"
+            "up to date".to_string()
         }
     );
     if let Some(aurora_updated::Download::Pulling { bytes, total }) = status.download {

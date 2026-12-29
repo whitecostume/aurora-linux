@@ -183,6 +183,8 @@ impl Shell {
             qh,
         ) {
             eprintln!("desktop menu: {err}");
+        } else {
+            self.play_sound(aurora_common::ipc::SoundEvent::MenuOpen, None);
         }
     }
 
@@ -212,30 +214,40 @@ impl Shell {
             anyhow::ensure!(d.unchanged(), "selection changed");
         }
         match action {
-            Cancel => (),
+            Cancel => self.play_sound(aurora_common::ipc::SoundEvent::MenuClose, None),
             Open => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
                 for path in paths {
                     self.open_path(&path);
                 }
             }
-            With | Reveal => Self::spawn_session_app("org.aurora.Files", "aurora-files", |cmd| {
-                if action == With {
-                    cmd.arg("--open-with");
-                }
-                cmd.arg(&dir)
-                    .args(paths.iter().filter_map(|p| p.file_name()));
-            }),
-            Wallpaper => self.open_settings(Some("wallpaper")),
+            With | Reveal => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
+                Self::spawn_session_app("org.aurora.Files", "aurora-files", |cmd| {
+                    if action == With {
+                        cmd.arg("--open-with");
+                    }
+                    cmd.arg(&dir)
+                        .args(paths.iter().filter_map(|p| p.file_name()));
+                })
+            }
+            Wallpaper => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
+                self.open_settings(Some("wallpaper"))
+            }
             SetWallpaper if paths.len() == 1 => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
                 self.desktop_wallpaper.try_send(paths[0].clone())?
             }
             Terminal => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
                 fs::create_dir_all(&dir)?;
                 Self::spawn_session_app("org.aurora.Terminal", "aurora-term", |cmd| {
                     cmd.arg("--working-directory").arg(&dir);
                 });
             }
             Copy if !paths.is_empty() => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
                 self.clip_restore
                     .as_ref()
                     .context("clipboard unavailable")?

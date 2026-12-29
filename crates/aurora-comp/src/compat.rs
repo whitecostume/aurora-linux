@@ -562,6 +562,27 @@ const TRUSTED_SOUND_BINARIES: &[&str] = &[
     "aurora-power",
 ];
 
+/// True when `path` is a first-party session binary authenticated either by an
+/// Ed25519 `.trust` manifest or by the signed read-only `/usr` image.
+fn first_party_sound_binary(path: &std::path::Path, name: &str) -> bool {
+    if crate::trust::executable_matches(path, name) {
+        return true;
+    }
+    if crate::trust::trust_dir()
+        .join(format!("{name}.trust"))
+        .exists()
+        || crate::trust::trust_anchor().is_err()
+    {
+        return false;
+    }
+    ["/usr/bin", "/usr/local/bin"]
+        .into_iter()
+        .filter_map(|dir| std::path::Path::new(dir).join(name).canonicalize().ok())
+        .any(|candidate| candidate == path)
+        || (crate::trust::development_unsigned()
+            && crate::trust::sibling_binary(name).is_some_and(|candidate| candidate == path))
+}
+
 /// Return true if `stream` belongs to a trusted first-party session component
 /// allowed to trigger `event` over `aurora-notify.sock`.
 pub(super) fn sound_peer_trusted(
@@ -574,7 +595,7 @@ pub(super) fn sound_peer_trusted(
     if let Some(path) = crate::trust::control_executable(stream) {
         if TRUSTED_SOUND_BINARIES
             .iter()
-            .any(|name| crate::trust::executable_matches(&path, name))
+            .any(|name| first_party_sound_binary(&path, name))
         {
             return true;
         }

@@ -172,6 +172,11 @@ pub struct AppConfig {
     pub watch_data_files: Vec<&'static str>,
     pub enable_clipboard: bool,
     pub enable_drop: bool,
+    /// Opt in to Aurora's private `application/x-aurora-desktop-transfer`
+    /// move-capable MIME type. Only `aurora-files` is authorized by the
+    /// desktop shell's `SO_PEERCRED` check; every other drop target (such as
+    /// `aurora-editor` and `aurora-term`) must negotiate `text/uri-list`.
+    pub enable_desktop_transfer: bool,
     pub enable_ime: bool,
     pub settings: Option<Settings>,
 }
@@ -200,6 +205,7 @@ impl AppConfig {
             watch_data_files: Vec::new(),
             enable_clipboard: false,
             enable_drop: false,
+            enable_desktop_transfer: false,
             enable_ime: false,
             settings: None,
         }
@@ -1684,7 +1690,7 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
             self.flush_clipboard();
             return;
         }
-        let mime = pick_drop_mime(&offer);
+        let mime = pick_drop_mime(&offer, self.config.enable_desktop_transfer);
         let accepted = self.with_ctx(|app, ctx| app.on_drag_accept(ctx, mime, x, y));
         let chosen = accepted.then_some(mime).flatten();
         offer.accept_mime_type(offer.serial, chosen.map(str::to_string));
@@ -1794,7 +1800,9 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
             offer.destroy();
             return;
         }
-        let Some(mime) = active_mime.or_else(|| pick_drop_mime(&offer)) else {
+        let Some(mime) =
+            active_mime.or_else(|| pick_drop_mime(&offer, self.config.enable_desktop_transfer))
+        else {
             offer.finish();
             return;
         };
@@ -1877,20 +1885,25 @@ fn drop_actions_for_mime(mime: Option<&str>, ctrl: bool) -> (DndAction, DndActio
     }
 }
 
-fn pick_drop_mime(offer: &DragOffer) -> Option<&'static str> {
-    offer.with_mime_types(|types| {
-        if types.iter().any(|m| m == DESKTOP_TRANSFER_MIME) {
-            Some(DESKTOP_TRANSFER_MIME)
-        } else if types.iter().any(|m| m == "text/uri-list") {
-            Some("text/uri-list")
-        } else if types.iter().any(|m| m == "text/plain;charset=utf-8") {
-            Some("text/plain;charset=utf-8")
-        } else if types.iter().any(|m| m == "text/plain") {
-            Some("text/plain")
-        } else {
-            None
-        }
-    })
+fn pick_drop_mime(offer: &DragOffer, allow_desktop_transfer: bool) -> Option<&'static str> {
+    offer.with_mime_types(|types| pick_drop_mime_from_list(types, allow_desktop_transfer))
+}
+
+fn pick_drop_mime_from_list(
+    types: &[String],
+    allow_desktop_transfer: bool,
+) -> Option<&'static str> {
+    if allow_desktop_transfer && types.iter().any(|m| m == DESKTOP_TRANSFER_MIME) {
+        Some(DESKTOP_TRANSFER_MIME)
+    } else if types.iter().any(|m| m == "text/uri-list") {
+        Some("text/uri-list")
+    } else if types.iter().any(|m| m == "text/plain;charset=utf-8") {
+        Some("text/plain;charset=utf-8")
+    } else if types.iter().any(|m| m == "text/plain") {
+        Some("text/plain")
+    } else {
+        None
+    }
 }
 
 impl<A: AuroraApp> DataOfferHandler for Runner<A> {
@@ -1907,7 +1920,8 @@ impl<A: AuroraApp> DataOfferHandler for Runner<A> {
         let mime = if self.drag_source.is_some() {
             Some("text/uri-list")
         } else if self.drop_active {
-            self.drop_mime.or_else(|| pick_drop_mime(offer))
+            self.drop_mime
+                .or_else(|| pick_drop_mime(offer, self.config.enable_desktop_transfer))
         } else {
             None
         };
@@ -2079,7 +2093,24 @@ delegate_registry!(@<A: AuroraApp> Runner<A>);
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_floating_size;
+    use super::{DESKTOP_TRANSFER_MIME, clamp_floating_size, pick_drop_mime_from_list};
+
+    #[test]
+    fn pick_drop_mime_gates_desktop_transfer_to_opt_in_apps() {
+        let desktop_offer = vec![
+            "text/uri-list".to_string(),
+            "text/plain".to_string(),
+            DESKTOP_TRANSFER_MIME.to_string(),
+        ];
+        assert_eq!(
+            pick_drop_mime_from_list(&desktop_offer, false),
+            Some("text/uri-list")
+        );
+        assert_eq!(
+            pick_drop_mime_from_list(&desktop_offer, true),
+            Some(DESKTOP_TRANSFER_MIME)
+        );
+    }
 
     #[test]
     fn clamp_floating_size_enforces_min_and_max_bounds() {

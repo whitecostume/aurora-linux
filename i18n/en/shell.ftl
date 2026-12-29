@@ -170,6 +170,7 @@ dock-unavailable = Preview unavailable
 dock-minimized = Minimized
 dock-workspace = Workspace { $arg0 }
 dock-empty = No open windows
+dock-empty-trash = Empty Trash
 
 desktop-new = New Folder
 desktop-terminal = Open Terminal Here

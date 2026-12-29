@@ -255,17 +255,22 @@ fn stage_copy(source: &Path, destination: &Path, target: &Path) -> io::Result<()
 /// System roots that must never be moved to the user's trash via drag-and-drop.
 const PROTECTED_SYSTEM_ROOTS: &[&str] = &[
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/sbin", "/sys", "/usr",
-    "/var",
 ];
 
 fn is_protected_system_path(path: &Path) -> bool {
-    if path == Path::new("/") {
+    if path == Path::new("/") || path == Path::new("/home") || path == Path::new("/var/home") {
         return true;
     }
     if PROTECTED_SYSTEM_ROOTS
         .iter()
         .any(|root| path == Path::new(root) || path.starts_with(root))
     {
+        return true;
+    }
+    // On bootc / ostree systems `/home` is a symlink to `/var/home`, so
+    // canonicalized user paths live under `/var/home/<user>/...`. Keep every
+    // other `/var` subtree (and `/var/home` itself, above) protected.
+    if path == Path::new("/var") || (path.starts_with("/var") && !path.starts_with("/var/home")) {
         return true;
     }
     if path == Path::new("/run") || (path.starts_with("/run") && !path.starts_with("/run/media")) {
@@ -453,6 +458,9 @@ mod tests {
         // Direct system roots, parent traversal, and relative paths fail.
         for bad in [
             Path::new("/"),
+            Path::new("/home"),
+            Path::new("/var/home"),
+            Path::new("/var/log"),
             Path::new("/etc/hosts"),
             Path::new("/usr/bin"),
             Path::new("relative.txt"),
@@ -460,5 +468,16 @@ mod tests {
         ] {
             assert!(validate_trash_target(bad).is_err(), "{}", bad.display());
         }
+
+        // On bootc systems `/home` symlinks to `/var/home`: files inside
+        // `/var/home/<user>/...` must not be rejected as protected `/var` paths,
+        // while `/var`, `/var/home` itself, and `/var/log/...` remain blocked.
+        assert!(!is_protected_system_path(Path::new(
+            "/var/home/alice/Desktop/3.txt"
+        )));
+        assert!(is_protected_system_path(Path::new("/var")));
+        assert!(is_protected_system_path(Path::new("/var/home")));
+        assert!(is_protected_system_path(Path::new("/home")));
+        assert!(is_protected_system_path(Path::new("/var/log/messages")));
     }
 }

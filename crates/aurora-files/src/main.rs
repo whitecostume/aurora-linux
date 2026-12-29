@@ -342,6 +342,7 @@ fn main() -> Result<()> {
     config.min_size = Some(if chooser_only { (500, 340) } else { (720, 460) });
     config.watch_data_files = vec!["starred.json", "recent.json"];
     config.enable_drop = true;
+    config.enable_desktop_transfer = true;
     config.enable_ime = true;
     config.tick_interval = Duration::from_millis(100);
     config.settings = Some(settings);
@@ -5099,6 +5100,7 @@ impl App {
                 }
             }
             self.open_context(x, y, target);
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::MenuOpen, None);
             self.hover = None;
             return true;
         }
@@ -5118,6 +5120,12 @@ impl App {
                         _ => None,
                     });
             if let Some(action) = clicked {
+                if !matches!(action, MenuAction::Trash | MenuAction::EmptyTrash) {
+                    aurora_common::ipc::emit_sound_event(
+                        aurora_common::ipc::SoundEvent::ButtonClick,
+                        None,
+                    );
+                }
                 self.run_menu(action);
                 if self.needs_reload {
                     self.needs_reload = false;
@@ -5125,6 +5133,7 @@ impl App {
                 }
                 return true;
             }
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::MenuClose, None);
             self.context = None;
             self.hover = None;
         }
@@ -5162,6 +5171,12 @@ impl App {
         };
         if toggle || extend || !matches!(action, Action::Row(_)) {
             self.last_click = None;
+        }
+        if !matches!(
+            action,
+            Action::Row(_) | Action::Menu(MenuAction::Trash | MenuAction::EmptyTrash)
+        ) {
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::ButtonClick, None);
         }
         match action {
             Action::Place(Place::Home) => {
@@ -5287,11 +5302,10 @@ impl App {
         *self.browser.selection_mut() = selection;
     }
 
-    /// The design's empty-folder state (`states.html` `.emptybox` in the
-    /// files/empty pane): a centred card with the folder glyph, a heading,
-    /// one line of explanation and a 新建文件夹 button. The trash keeps its
-    /// own copy and no button, because "create something" is not a trash
-    /// action.
+    /// Empty-folder and empty-trash states: a centred card with a clean icon
+    /// and legible heading. Ordinary empty folders omit the drag hint and the
+    /// duplicate create button (the toolbar already carries the primary New
+    /// button); the trash keeps its short explanation.
     fn draw_empty_state(
         &mut self,
         canvas: &mut GpuPainter,
@@ -5303,39 +5317,20 @@ impl App {
         let theme = self.theme;
         let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         let card = colour(theme.card());
+        let primary = colour(theme.text);
         let secondary = colour(theme.text_2);
         let tertiary = colour(theme.text_3);
-        let (heading, body) = if self.trash_view.is_some() {
-            (
-                files::t(files::Key::EmptyTrashHeading),
-                files::t(files::Key::EmptyTrashBody),
-            )
+        let trash = self.trash_view.is_some();
+        let heading = if trash {
+            files::t(files::Key::EmptyTrashHeading)
         } else {
-            (
-                files::t(files::Key::EmptyFolderHeading),
-                files::t(files::Key::EmptyFolderBody),
-            )
+            files::t(files::Key::EmptyFolderHeading)
         };
-        let body_style = TextStyle::new(8.5, 12.0, "Inter");
         let box_w = (content_width - 96).clamp(240, 420);
         let line_width = (box_w - 48) as f32;
-        // The trash card keeps its existing 150 px height and has no glyph or
-        // button: only the folder offers creation.
-        let trash = self.trash_view.is_some();
-        let body_lines = if trash {
-            1
-        } else {
-            self.paragraph_lines(&body, line_width, body_style)
-                .len()
-                .min(2)
-        };
-        let box_h = if trash {
-            150
-        } else {
-            // glyph + 8 + heading + 6 + body + 10 + button, with the
-            // delivery's 28 px breathing room above and below.
-            STATE_ICON + 8 + 15 + 6 + 12 * body_lines as i32 + 10 + STATE_BUTTON_HEIGHT + 56
-        };
+        let heading_style = self.style(15.0, 22.0, "Inter").weight(WEIGHT_TITLE);
+        let body_style = self.style(11.5, 16.0, "Inter");
+        let box_h = 150;
         let x = content_x + (content_width - box_w) / 2;
         let y = list_top + (list_height - box_h) / 2;
         canvas.fill_rounded_rect(x as f32, y as f32, box_w as f32, box_h as f32, 9.0, card);
@@ -5349,63 +5344,49 @@ impl App {
         );
         let center_x = x + box_w / 2;
         if trash {
+            let body = files::t(files::Key::EmptyTrashBody);
+            let body_lines = self
+                .paragraph_lines(&body, line_width, body_style)
+                .len()
+                .clamp(1, 2) as i32;
+            let heading_h = self.px(22);
+            let body_h = self.px(16) * body_lines;
+            let gap = 8;
+            let top = y + (box_h - (heading_h + gap + body_h)) / 2;
             self.draw_centered_line(
                 canvas,
                 &heading,
                 center_x,
-                y + 40,
-                (box_w - 24) as f32,
-                TextStyle::new(10.5, 15.0, "Inter").weight(WEIGHT_LABEL),
-                secondary,
+                top,
+                (box_w - 32) as f32,
+                heading_style,
+                primary,
             );
             self.draw_centered_paragraph(
                 canvas,
                 &body,
                 center_x,
-                y + 62,
+                top + heading_h + gap,
                 line_width,
                 2,
                 body_style,
-                tertiary,
+                secondary,
             );
         } else {
-            draw_folder_glyph(
-                canvas,
-                center_x - STATE_ICON / 2,
-                y + 28,
-                STATE_ICON,
-                tertiary,
-            );
+            let icon_size = 40;
+            let heading_h = self.px(22);
+            let gap = 14;
+            let top = y + (box_h - (icon_size + gap + heading_h)) / 2;
+            draw_folder_glyph(canvas, center_x - icon_size / 2, top, icon_size, tertiary);
             self.draw_centered_line(
                 canvas,
                 &heading,
                 center_x,
-                y + 70,
-                (box_w - 24) as f32,
-                TextStyle::new(10.5, 15.0, "Inter").weight(WEIGHT_LABEL),
-                secondary,
+                top + icon_size + gap,
+                (box_w - 32) as f32,
+                heading_style,
+                primary,
             );
-            self.draw_centered_paragraph(
-                canvas,
-                &body,
-                center_x,
-                y + 91,
-                line_width,
-                2,
-                body_style,
-                tertiary,
-            );
-            let button_y = y + box_h - 28 - STATE_BUTTON_HEIGHT;
-            self.draw_state_button(
-                canvas,
-                &files::t(files::Key::NewFolder),
-                center_x,
-                button_y,
-                StateAction::NewFolder,
-            );
-            if env::var_os("AURORA_FILES_DUMP_STATE").is_some() {
-                eprintln!("files-state-actions new-folder");
-            }
         }
         if env::var_os("AURORA_FILES_DUMP_STATE").is_some() {
             eprintln!("files-empty-heading {heading}");

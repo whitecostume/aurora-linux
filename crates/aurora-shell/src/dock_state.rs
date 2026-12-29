@@ -658,6 +658,14 @@ impl Shell {
         let Some(menu) = self.app_menu.as_ref() else {
             return;
         };
+        self.play_sound(
+            if row.is_some() {
+                aurora_common::ipc::SoundEvent::ButtonClick
+            } else {
+                aurora_common::ipc::SoundEvent::MenuClose
+            },
+            None,
+        );
         let (id, launcher) = (menu.id.clone(), menu.launcher);
         let removal = menu.removal.clone();
         let is_quit = menu.quit_row().is_some() && row == menu.quit_row();

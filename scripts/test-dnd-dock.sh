@@ -45,6 +45,7 @@ export WAYLAND_DISPLAY="aurora-dnd-dock-$$"
 export AURORA_SESSION_FILE="$tmp/session.json"
 export AURORA_PORTAL_AUTO_APPROVE=1
 export AURORA_SHELL_DND_LOG="$tmp/shell-dnd.log"
+export AURORA_EDITOR_DROP_LOG="$tmp/editor-drop.log"
 export AURORA_LAYOUT_DUMP=1 NO_COLOR=1
 unset DISPLAY XDG_DESKTOP_DIR
 
@@ -145,6 +146,33 @@ wait_for_log "$AURORA_SHELL_DND_LOG" "dock-trash trashed=1 failed=0"
 [[ -f "$XDG_DATA_HOME/Trash/files/DeskTrash.txt" ]]
 wait_for_log "$tmp/shell.log" "files=0 visible=0"
 
+# 2b. Right-click Dock Trash opens context menu with Open + Empty Trash, and
+#     clicking Empty Trash clears all parked items and refreshes the Dock icon.
+move "$DOCK_X" "$found_trash"; button 1 273; button 0 273
+wait_for_log "$tmp/shell.log" "name=dock.trash.open "
+wait_for_log "$tmp/shell.log" "name=dock.trash.empty "
+read -r empty_x empty_y < <(python3 - "$tmp/shell.log" <<'PY'
+import re, sys
+line = [l for l in open(sys.argv[1]) if 'name=dock.trash.empty ' in l][-1]
+m = re.search(r'x=(\d+) y=(\d+) w=(\d+) h=(\d+)', line)
+assert m, line
+x, y, w, h = map(int, m.groups())
+print(x + w // 2, y + h // 2)
+PY
+)
+move "$empty_x" "$empty_y"; sleep .15
+capture_headless "$out/dock-trash-menu.png"
+button 1; button 0
+sleep .25
+[[ -z "$(ls -A "$XDG_DATA_HOME/Trash/files" 2>/dev/null || true)" ]]
+[[ -z "$(ls -A "$XDG_DATA_HOME/Trash/info" 2>/dev/null || true)" ]]
+capture_headless "$out/dock-trash-emptied.png"
+# Right-clicking empty Trash opens the menu with Empty Trash disabled; Esc closes.
+move "$DOCK_X" "$found_trash"; button 1 273; button 0 273
+sleep .2
+key 1 1; key 1 0
+sleep .15
+
 # 3. Malicious path (/etc/hosts) dropped onto Dock Trash must be rejected.
 : >"$AURORA_SHELL_DND_LOG"
 AURORA_TEST_DRAG_LOG="$tmp/malicious-drag.log" \
@@ -171,8 +199,7 @@ kill "${pids[-1]}" 2>/dev/null || true; wait "${pids[-1]}" 2>/dev/null || true
 
 # 4. Files -> Dock Editor icon: hover 400 ms raises running Editor, then drop opens file!
 : >"$AURORA_SHELL_DND_LOG"
-AURORA_EDITOR_DROP_LOG="$tmp/editor-drop.log" \
-    "$bin/aurora-editor" >"$tmp/editor.log" 2>&1 &
+"$bin/aurora-editor" >"$tmp/editor.log" 2>&1 &
 pids+=("$!")
 sleep .7
 # Bring Files back to front by clicking its exposed left titlebar at (200, 132),
@@ -196,4 +223,16 @@ wait_for_log "$AURORA_SHELL_DND_LOG" "dock-hover-raise app=org.aurora.Editor"
 button 0
 wait_for_log "$AURORA_SHELL_DND_LOG" "dock-app-drop app=org.aurora.Editor count=1"
 
-echo "Dock DnD test passed: Files->Trash, Desktop->Trash, malicious reject, Dock App 400ms raise & drop"
+# 5. Desktop -> Editor direct drop: dragging a desktop .txt file straight onto
+#    an open Editor window must negotiate `text/uri-list` and open the file
+#    without moving/removing it from the Desktop.
+printf 'hello from desktop\n' >"$desk/3.txt"
+wait_for_log "$tmp/shell.log" "files=1 visible=1"
+sleep .25
+move 1372 88; button 1; move 1350 92; sleep .15
+move 720 450; sleep .2
+button 0
+wait_for_log "$tmp/editor-drop.log" "open $desk/3.txt"
+[[ -f "$desk/3.txt" ]]
+
+echo "Dock DnD test passed: Files->Trash, Desktop->Trash, malicious reject, Dock App 400ms raise & drop, Desktop->Editor direct drop"

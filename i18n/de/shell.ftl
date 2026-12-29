@@ -170,6 +170,7 @@ dock-unavailable = Vorschau nicht verfügbar
 dock-minimized = Minimiert
 dock-workspace = Arbeitsfläche { $arg0 }
 dock-empty = Keine offenen Fenster
+dock-empty-trash = Papierkorb leeren
 
 desktop-new = Neuer Ordner
 desktop-terminal = Terminal hier öffnen

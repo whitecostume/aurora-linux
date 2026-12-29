@@ -274,6 +274,64 @@ struct ImeMenuEntry {
     active: bool,
 }
 
+fn build_ime_menu_entries(
+    methods: Vec<String>,
+    status: &ImeStatus,
+    lang: i18n::Language,
+) -> Vec<ImeMenuEntry> {
+    let mut entries = Vec::new();
+    for im in methods {
+        let active = im == status.current_im;
+        entries.push(ImeMenuEntry {
+            label: im_display_name(&im, lang),
+            item: ImeMenuItem::SelectIm(im),
+            active,
+        });
+    }
+    if status.chinese_active {
+        entries.push(ImeMenuEntry {
+            item: ImeMenuItem::Separator,
+            label: String::new(),
+            active: false,
+        });
+        entries.push(ImeMenuEntry {
+            item: ImeMenuItem::TogglePunct,
+            label: l10n::text(
+                lang,
+                if status.punct_chinese {
+                    l10n::Key::ImeMenuPunctZh
+                } else {
+                    l10n::Key::ImeMenuPunctEn
+                },
+            ),
+            active: status.punct_chinese,
+        });
+        entries.push(ImeMenuEntry {
+            item: ImeMenuItem::ToggleTrad,
+            label: l10n::text(
+                lang,
+                if status.traditional {
+                    l10n::Key::ImeMenuTradTrad
+                } else {
+                    l10n::Key::ImeMenuTradSim
+                },
+            ),
+            active: status.traditional,
+        });
+    }
+    entries.push(ImeMenuEntry {
+        item: ImeMenuItem::Separator,
+        label: String::new(),
+        active: false,
+    });
+    entries.push(ImeMenuEntry {
+        item: ImeMenuItem::OpenSettings,
+        label: l10n::text(lang, l10n::Key::ImeMenuSettings),
+        active: false,
+    });
+    entries
+}
+
 pub(super) struct ImePopup {
     surface: LayerSurface,
     pool: SlotPool,
@@ -388,54 +446,7 @@ impl Shell {
             );
         }
 
-        let mut entries = Vec::new();
-        for im in methods {
-            let active = im == self.ime_status.current_im;
-            entries.push(ImeMenuEntry {
-                label: im_display_name(&im, lang),
-                item: ImeMenuItem::SelectIm(im),
-                active,
-            });
-        }
-        entries.push(ImeMenuEntry {
-            item: ImeMenuItem::Separator,
-            label: String::new(),
-            active: false,
-        });
-        entries.push(ImeMenuEntry {
-            item: ImeMenuItem::TogglePunct,
-            label: l10n::text(
-                lang,
-                if self.ime_status.punct_chinese {
-                    l10n::Key::ImeMenuPunctZh
-                } else {
-                    l10n::Key::ImeMenuPunctEn
-                },
-            ),
-            active: self.ime_status.punct_chinese,
-        });
-        entries.push(ImeMenuEntry {
-            item: ImeMenuItem::ToggleTrad,
-            label: l10n::text(
-                lang,
-                if self.ime_status.traditional {
-                    l10n::Key::ImeMenuTradTrad
-                } else {
-                    l10n::Key::ImeMenuTradSim
-                },
-            ),
-            active: self.ime_status.traditional,
-        });
-        entries.push(ImeMenuEntry {
-            item: ImeMenuItem::Separator,
-            label: String::new(),
-            active: false,
-        });
-        entries.push(ImeMenuEntry {
-            item: ImeMenuItem::OpenSettings,
-            label: l10n::text(lang, l10n::Key::ImeMenuSettings),
-            active: false,
-        });
+        let entries = build_ime_menu_entries(methods, &self.ime_status, lang);
 
         let size = self
             .docks
@@ -873,5 +884,59 @@ impl Shell {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_ime_menu_hides_chinese_punctuation_and_script_toggles() {
+        let methods = vec![
+            "keyboard-us".to_string(),
+            "rime".to_string(),
+            "pinyin".to_string(),
+        ];
+        let mut status = ImeStatus::default_for(i18n::Language::ZhCn);
+        let zh_entries = build_ime_menu_entries(methods.clone(), &status, i18n::Language::ZhCn);
+        assert!(
+            zh_entries
+                .iter()
+                .any(|e| e.item == ImeMenuItem::TogglePunct)
+        );
+        assert!(zh_entries.iter().any(|e| e.item == ImeMenuItem::ToggleTrad));
+        assert_eq!(
+            zh_entries
+                .iter()
+                .filter(|e| e.item == ImeMenuItem::Separator)
+                .count(),
+            2
+        );
+
+        status.current_im = "keyboard-us".to_string();
+        status.chinese_active = false;
+        let en_entries = build_ime_menu_entries(methods, &status, i18n::Language::ZhCn);
+        assert!(
+            !en_entries
+                .iter()
+                .any(|e| matches!(e.item, ImeMenuItem::TogglePunct | ImeMenuItem::ToggleTrad))
+        );
+        assert_eq!(
+            en_entries
+                .iter()
+                .filter(|e| e.item == ImeMenuItem::Separator)
+                .count(),
+            1
+        );
+        assert_eq!(
+            en_entries.last().map(|e| &e.item),
+            Some(&ImeMenuItem::OpenSettings)
+        );
+        assert!(
+            en_entries
+                .iter()
+                .any(|e| e.item == ImeMenuItem::SelectIm("keyboard-us".into()) && e.active)
+        );
     }
 }

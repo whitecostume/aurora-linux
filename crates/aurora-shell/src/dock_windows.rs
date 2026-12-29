@@ -85,6 +85,7 @@ use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_s
 enum Mode {
     Preview,
     Menu,
+    TrashMenu,
     Expose,
 }
 
@@ -96,6 +97,8 @@ enum Target {
     New,
     Pin,
     Quit,
+    OpenTrash,
+    EmptyTrash,
 }
 
 struct Tile {
@@ -119,7 +122,7 @@ impl Mode {
     fn radius(self) -> f32 {
         match self {
             Self::Preview => 16.,
-            Self::Menu => 13.,
+            Self::Menu | Self::TrashMenu => 13.,
             Self::Expose => 0.,
         }
     }
@@ -152,7 +155,7 @@ fn panel_layout(
     let menu = mode == Mode::Menu;
     let expose = mode == Mode::Expose;
     let (columns, tile, shot, gap, pad, extra) = match mode {
-        Mode::Menu => (1, 262, 0, 2, 7, 139),
+        Mode::Menu | Mode::TrashMenu => (1, 262, 0, 2, 7, 139),
         Mode::Preview => (
             if bottom {
                 ((sw - 42) / 242).clamp(1, 4) as usize
@@ -385,6 +388,7 @@ fn panel_layout(
             .enumerate()
             .map(|(i, t)| (t, rect(&format!("action{i}")), rect(&format!("caption{i}"))))
             .collect(),
+        Mode::TrashMenu => vec![],
         Mode::Preview => vec![(Target::Show, rect("show"), rect("show"))],
         Mode::Expose => vec![],
     };
@@ -399,6 +403,68 @@ fn panel_layout(
     }
 }
 
+// dock-v2.css `.dock-panel.dock-actions`: 13 px radius, 6 px padding (+ 1 px
+// border), 32 px action rows with 12 px horizontal padding, anchored 10 px from
+// the Dock inner edge and centered on the Trash icon cell.
+fn trash_menu_layout(
+    size: (u32, u32),
+    dock: &chrome::DockLayout,
+    cell: Region,
+    max_label_width: i32,
+) -> PanelLayout {
+    const PAD: i32 = 7;
+    const ROW_H: i32 = 32;
+    let (sw, sh) = (size.0 as i32, size.1 as i32);
+    let bottom = dock.edge == DockPosition::Bottom;
+    let width = (max_label_width + 24 + 2 * PAD).clamp(184, 276);
+    let h = 2 * PAD + 2 * ROW_H;
+    let (ox, oy) = dock.origin;
+    let center = |start: f64, len: f64| (start + len / 2.).round() as i32;
+    let x = match dock.edge {
+        DockPosition::Left => ox + (dock.pill.x + dock.pill.width) as i32 + 10,
+        DockPosition::Right => ox + dock.pill.x as i32 - 10 - width,
+        DockPosition::Bottom => ox + center(cell.x, cell.width) - width / 2,
+    };
+    let y = if bottom {
+        oy + dock.pill.y as i32 - 10 - h
+    } else {
+        oy + center(cell.y, cell.height) - h / 2
+    };
+    let (x, y) = (
+        x.clamp(14, (sw - width - 14).max(14)),
+        y.clamp(46, (sh - h - 14).max(46)),
+    );
+    let mut root = E::column().size(width as f32, h as f32).p(PAD as f32);
+    for i in 0..2 {
+        root = root.child(
+            E::row()
+                .name(format!("action{i}"))
+                .h(ROW_H as f32)
+                .px(12.)
+                .child(E::box_().name(format!("caption{i}")).flex_1()),
+        );
+    }
+    let tree = layout_to_scene(root, width, h, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).expect("named Trash menu element");
+        Region::new(b.left, b.top, b.right - b.left, b.bottom - b.top)
+    };
+    let actions = [Target::OpenTrash, Target::EmptyTrash]
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (t, rect(&format!("action{i}")), rect(&format!("caption{i}"))))
+        .collect();
+    PanelLayout {
+        region: Region::new(x, y, width, h),
+        columns: 1,
+        capacity: 0,
+        tiles: vec![],
+        actions,
+        heading: None,
+        divider: None,
+    }
+}
+
 pub(super) struct DockWindows {
     app_id: String,
     output: wl_output::WlOutput,
@@ -407,6 +473,7 @@ pub(super) struct DockWindows {
     size: (u32, u32),
     mode: Mode,
     pinned: bool,
+    trash_has_items: bool,
     rows: Vec<WindowRow>,
     rows_dirty: bool,
     list: WindowPanel,
@@ -432,7 +499,11 @@ impl DockWindows {
         self.leave_at.map(|at| at.saturating_duration_since(now))
     }
     fn enabled(&self, t: Target) -> bool {
-        !self.rows.is_empty() || !matches!(t, Target::Show | Target::Quit)
+        match t {
+            Target::EmptyTrash => self.trash_has_items,
+            Target::Show | Target::Quit => !self.rows.is_empty(),
+            _ => true,
+        }
     }
     fn hit(&self, (x, y): (f64, f64)) -> Option<Target> {
         for (tile, row) in self
@@ -625,11 +696,13 @@ impl Shell {
             }
         }
         if let Some(menu) = self.dock_windows.take() {
-            self.queue_command(ShellCommand::SetDockPreviews {
-                output: self.output_index(&menu.output),
-                app_id: menu.app_id,
-                previews: vec![],
-            });
+            if menu.mode != Mode::TrashMenu {
+                self.queue_command(ShellCommand::SetDockPreviews {
+                    output: self.output_index(&menu.output),
+                    app_id: menu.app_id,
+                    previews: vec![],
+                });
+            }
             self.dirty = true;
         }
     }
@@ -686,12 +759,27 @@ impl Shell {
         button: u32,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        if button == 0x111 && action == DockAction::Trash {
+            if self
+                .dock_windows
+                .as_ref()
+                .is_some_and(|m| m.output == self.docks[index].output && m.mode == Mode::TrashMenu)
+            {
+                self.play_sound(aurora_common::ipc::SoundEvent::MenuClose, None);
+                self.close_dock_windows();
+                return Ok(());
+            }
+            self.play_sound(aurora_common::ipc::SoundEvent::MenuOpen, None);
+            return self.open_trash_menu(index, cell, qh);
+        }
         if button == 0x111 && self.dock_app_id(action).is_some() {
+            self.play_sound(aurora_common::ipc::SoundEvent::MenuOpen, None);
             return self.open_panel(index, action, cell, Mode::Menu, true, qh);
         }
         if button != 0x110 {
             return Ok(());
         }
+        self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
         if let Some(menu) = self.dock_windows.as_mut().filter(|m| {
             m.output == self.docks[index].output && m.action == action && m.mode == Mode::Preview
         }) {
@@ -810,6 +898,7 @@ impl Shell {
             size,
             mode,
             pinned,
+            trash_has_items: false,
             rows,
             rows_dirty: false,
             list,
@@ -825,8 +914,70 @@ impl Shell {
         self.dirty = true;
         Ok(())
     }
+    fn open_trash_menu(
+        &mut self,
+        index: usize,
+        cell: Region,
+        qh: &QueueHandle<Self>,
+    ) -> Result<()> {
+        let return_focus = self.docks[index].keyboard == Some(DockAction::Trash);
+        self.close_dock_windows();
+        let dock = &self.docks[index];
+        if self.clip_locked
+            || self.output_is_fullscreen(&dock.output)
+            || self.app_menu.is_some()
+            || self.launcher.is_some()
+            || self.drawer.is_some()
+            || self.session_menu.is_some()
+        {
+            return Ok(());
+        }
+        let body = TextStyle::new(12., 18., "Inter");
+        let label_width = [l10n::Key::AppMenuOpen, l10n::Key::DockEmptyTrash]
+            .into_iter()
+            .map(|key| {
+                self.ribbon_text
+                    .engine()
+                    .measure_styled(&l10n::t(key), body)
+                    .ceil() as i32
+            })
+            .max()
+            .unwrap_or(120);
+        let size = dock.size;
+        let output = dock.output.clone();
+        let layout = trash_menu_layout(size, &dock.layout, cell, label_width);
+        let list =
+            self.new_window_panel(&output, layout.region, None, Mode::TrashMenu, true, qh)?;
+        let trash_has_items = dock::trash_has_items();
+        self.dock_windows = Some(DockWindows {
+            app_id: String::new(),
+            output,
+            action: DockAction::Trash,
+            cell,
+            size,
+            mode: Mode::TrashMenu,
+            pinned: true,
+            trash_has_items,
+            rows: vec![],
+            rows_dirty: false,
+            list,
+            layout,
+            scroll_steps: Default::default(),
+            offset: 0,
+            leave_at: None,
+            selected: return_focus.then_some(Target::OpenTrash),
+            keyboard: return_focus,
+            return_focus,
+        });
+        self.dirty = true;
+        Ok(())
+    }
     fn publish_previews(&mut self) {
-        let Some(menu) = self.dock_windows.as_ref().filter(|m| m.mode != Mode::Menu) else {
+        let Some(menu) = self
+            .dock_windows
+            .as_ref()
+            .filter(|m| !matches!(m.mode, Mode::Menu | Mode::TrashMenu))
+        else {
             return;
         };
         let bounds = |r: Region| [r.x as i32, r.y as i32, r.width as i32, r.height as i32];
@@ -892,7 +1043,8 @@ impl Shell {
                 && dock.regions.iter().any(|(cell, action)| {
                     *cell == menu.cell
                         && *action == menu.action
-                        && self.dock_app_id(*action) == Some(menu.app_id.as_str())
+                        && (menu.mode == Mode::TrashMenu
+                            || self.dock_app_id(*action) == Some(menu.app_id.as_str()))
                 })
         });
         if !valid_source
@@ -911,7 +1063,7 @@ impl Shell {
             self.dock_hover_at = next;
             return Ok(());
         }
-        if !menu.rows_dirty {
+        if !menu.rows_dirty || menu.mode == Mode::TrashMenu {
             return Ok(());
         }
         let rows = self.dock_window_rows(&menu.app_id);
@@ -1006,6 +1158,31 @@ impl Shell {
             Target::Quit => {
                 self.close_dock_windows();
                 self.quit_app(&app);
+            }
+            Target::OpenTrash => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
+                self.close_dock_windows();
+                self.launch_files(true);
+            }
+            Target::EmptyTrash => {
+                self.close_dock_windows();
+                let report = aurora_files_core::ops::empty_trash();
+                if !report.done.is_empty() {
+                    self.play_sound(aurora_common::ipc::SoundEvent::TrashEmpty, None);
+                }
+                if !report.failed.is_empty() {
+                    self.play_sound(aurora_common::ipc::SoundEvent::Error, None);
+                    self.show_notification(
+                        l10n::t(l10n::Key::DockTrash),
+                        l10n::t(l10n::Key::DesktopFailed),
+                        qh,
+                    );
+                }
+                for idx in 0..self.docks.len() {
+                    if let Err(err) = self.draw_dock(idx) {
+                        eprintln!("dock redraw after empty trash failed: {err:?}");
+                    }
+                }
             }
         }
     }
@@ -1109,6 +1286,18 @@ impl Shell {
         let context = key == Keysym::Menu || key == Keysym::F10 && self.modifiers.shift;
         let enter = matches!(key, Keysym::Return | Keysym::KP_Enter | Keysym::space);
         if context || key == Keysym::Down || enter {
+            if action == DockAction::Trash {
+                if enter {
+                    self.close_dock_windows();
+                    self.activate_dock(action, index, qh);
+                } else {
+                    self.play_sound(aurora_common::ipc::SoundEvent::MenuOpen, None);
+                    if let Err(err) = self.open_trash_menu(index, cell, qh) {
+                        eprintln!("Dock keyboard trash menu: {err:#}");
+                    }
+                }
+                return;
+            }
             let windows = self
                 .dock_app_id(action)
                 .map_or(0, |id| self.app_windows(id).count());
@@ -1133,11 +1322,14 @@ impl Shell {
         }
         // Traverse the full model so offscreen apps can be reached without a wheel.
         let apps = self.dock_apps.len();
-        let count = apps + usize::from(dock.layout.bottom.len() == 2);
-        let current = if let DockAction::App(i) = action {
-            i
-        } else {
-            apps
+        let has_settings = dock.layout.bottom.len() == 2;
+        let has_trash = !dock.layout.bottom.is_empty();
+        let count = apps + usize::from(has_settings) + usize::from(has_trash);
+        let current = match action {
+            DockAction::App(i) => i,
+            DockAction::Settings => apps,
+            DockAction::Trash => apps + usize::from(has_settings),
+            DockAction::Launcher => 0,
         };
         let next = match key {
             Keysym::Home => 0,
@@ -1150,8 +1342,10 @@ impl Shell {
             _ => return,
         };
         let dock = &mut self.docks[index];
-        let target = if next == apps {
+        let target = if has_settings && next == apps {
             DockAction::Settings
+        } else if has_trash && next == apps + usize::from(has_settings) {
+            DockAction::Trash
         } else {
             dock.offset = dock
                 .offset
@@ -1262,7 +1456,7 @@ impl Shell {
         let (w, h) = (region.width as i32, region.height as i32);
         let mut scene = menu_scene::MenuScene::new(w, h);
         let expose = m.mode == Mode::Expose;
-        let menu = m.mode == Mode::Menu;
+        let menu = matches!(m.mode, Mode::Menu | Mode::TrashMenu);
         let small = TextStyle::new(11., 18., "Inter");
         let body = TextStyle::new(12., 18., "Inter");
         let dump = |label: &str, mut r: Region| {
@@ -1273,7 +1467,7 @@ impl Shell {
         dump_region(
             match m.mode {
                 Mode::Preview => "dock.windows",
-                Mode::Menu => "dock.menu",
+                Mode::Menu | Mode::TrashMenu => "dock.menu",
                 Mode::Expose => "dock.expose",
             },
             region,
@@ -1304,7 +1498,7 @@ impl Shell {
         if let Some(line) = m.layout.divider {
             scene.panel(line, 0., theme.hairline, None);
         }
-        if m.rows.is_empty() {
+        if m.mode != Mode::TrashMenu && m.rows.is_empty() {
             scene.label(
                 m.layout.tiles[0].card,
                 &l10n::t(Key::DockEmpty),
@@ -1393,6 +1587,8 @@ impl Shell {
                     "dock.pin",
                 ),
                 Target::Quit => (Key::DockQuitAll, "dock.quit"),
+                Target::OpenTrash => (Key::AppMenuOpen, "dock.trash.open"),
+                Target::EmptyTrash => (Key::DockEmptyTrash, "dock.trash.empty"),
                 _ => unreachable!(),
             };
             dump(label, r);
@@ -1400,7 +1596,7 @@ impl Shell {
             let mut color = scene.row(r, selected, m.keyboard, &palette, theme.accent);
             if !m.enabled(target) {
                 color[3] = (f32::from(color[3]) * 0.42) as u8;
-            } else if selected && target == Target::Quit {
+            } else if selected && matches!(target, Target::Quit | Target::EmptyTrash) {
                 color = theme.danger;
             }
             scene.label(
@@ -1593,6 +1789,49 @@ mod tests {
         let mut windows = [&legacy_inactive, &older, &legacy_active, &latest];
         windows.sort_by_key(|window| recent_window_key(window));
         assert_eq!(windows.map(|window| window.id), [2, 1, 3, 4]);
+    }
+
+    #[test]
+    fn trash_menu_anchors_to_dock_edges_and_sizes_intrinsically() {
+        use aurora_common::settings::DockSettings;
+        for size in [(1440, 900), (1280, 800), (800, 600)] {
+            for position in [
+                DockPosition::Left,
+                DockPosition::Right,
+                DockPosition::Bottom,
+            ] {
+                for percent in [80, 100, 120] {
+                    let prefs = DockSettings {
+                        position,
+                        size: percent,
+                        ..Default::default()
+                    };
+                    let dock = chrome::dock_for_output(6, true, size, &prefs);
+                    let trash_cell = dock.bottom.last().expect("trash cell").region;
+                    let layout = trash_menu_layout(size, &dock, trash_cell, 110);
+                    let b = layout.region;
+                    assert!(
+                        b.x >= 14.
+                            && b.y >= 46.
+                            && b.x + b.width <= size.0 as f64 - 14.
+                            && b.y + b.height <= size.1 as f64 - 14.
+                    );
+                    assert_eq!(b.width, 184.);
+                    assert_eq!(b.height, 78.);
+                    assert_eq!(layout.actions.len(), 2);
+                    assert_eq!(layout.actions[0].0, Target::OpenTrash);
+                    assert_eq!(layout.actions[1].0, Target::EmptyTrash);
+                    assert!(layout.actions.iter().all(|a| a.1.height == 32.));
+                }
+            }
+        }
+        // Long translated labels expand width cleanly up to the panel ceiling.
+        let dock = chrome::dock_for_output(6, true, (1440, 900), &Default::default());
+        let trash_cell = dock.bottom.last().expect("trash cell").region;
+        let wide = trash_menu_layout((1440, 900), &dock, trash_cell, 180);
+        assert_eq!(wide.region.width, 218.);
+        let capped = trash_menu_layout((1440, 900), &dock, trash_cell, 400);
+        assert_eq!(capped.region.width, 276.);
     }
 
     #[test]

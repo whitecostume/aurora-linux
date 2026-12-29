@@ -78,8 +78,8 @@ impl App {
                 }
             }
             ShellCommand::Close { id } => {
-                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                    w.request_close();
+                if let Some(index) = self.windows.iter().position(|w| w.id == id) {
+                    self.begin_close(index);
                 }
             }
             ShellCommand::ForceClose { ids } => self.force_close_windows(&ids),

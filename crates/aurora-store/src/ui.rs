@@ -2935,6 +2935,12 @@ impl App {
                             self.search.set_cursor(index);
                         }
                     }
+                    if action != Control::Search {
+                        aurora_common::ipc::emit_sound_event(
+                            aurora_common::ipc::SoundEvent::ButtonClick,
+                            None,
+                        );
+                    }
                     self.fire_store(action);
                 }
                 true

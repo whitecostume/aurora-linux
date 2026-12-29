@@ -179,13 +179,23 @@ impl App {
     }
     pub fn act(&mut self, a: Action) {
         use Action as A;
+        use aurora_common::ipc::{SoundEvent, emit_sound_event};
         let old = self.menu.take();
+        match &a {
+            A::Menu(_) | A::Input(_) | A::Select | A::Block | A::Scroll(_) => {}
+            A::Tab(i) if *i != self.active => emit_sound_event(SoundEvent::TabSwitch, None),
+            A::Tab(_) => {}
+            _ => emit_sound_event(SoundEvent::ButtonClick, None),
+        }
         match a {
             A::Menu(m) => {
                 self.menu = aurora_ui::widgets::chrome::toggle_menu(old, m, Menu::anchor);
                 if self.menu.is_some() {
+                    emit_sound_event(SoundEvent::MenuOpen, None);
                     self.index = self.options(m).iter().position(|r| r.2).unwrap_or(0);
                     self.appear = std::time::Instant::now()
+                } else {
+                    emit_sound_event(SoundEvent::MenuClose, None);
                 }
             }
             A::Open => self.picker(None),

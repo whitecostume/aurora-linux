@@ -350,6 +350,7 @@ impl Shell {
         }
         match action {
             ClipAction::Entry(index) => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
                 self.use_clipboard_entry(index);
                 return;
             }
@@ -364,8 +365,19 @@ impl Shell {
                 }
                 self.settings.clipboard_history = enabled;
                 self.clipboard.clear();
+                self.play_sound(
+                    if enabled {
+                        aurora_common::ipc::SoundEvent::ToggleOn
+                    } else {
+                        aurora_common::ipc::SoundEvent::ToggleOff
+                    },
+                    None,
+                );
             }
-            ClipAction::Clear => self.clipboard.clear(),
+            ClipAction::Clear => {
+                self.play_sound(aurora_common::ipc::SoundEvent::ButtonClick, None);
+                self.clipboard.clear();
+            }
         }
         self.update_clipboard_capture();
         if let Err(err) = self.clipboard.save() {

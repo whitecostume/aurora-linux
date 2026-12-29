@@ -390,15 +390,21 @@ enum EngineCmd {
 
 /// Resident PipeWire sound effect engine owned by `aurora-shell`.
 ///
-/// Cheap to clone/hold on the UI thread: `play` simply looks up the preloaded
-/// PCM slice and sends an `Arc` over `pw::channel` (non-blocking, zero
-/// `fork/exec`, zero allocations on audio thread).
+/// Cheap to hold on the UI thread: `play` simply looks up the preloaded PCM
+/// slice and sends an `Arc` over `pw::channel` (non-blocking, zero
+/// `fork/exec`, zero allocations on audio thread). If PipeWire starts after
+/// the shell or restarts mid-session, `play` schedules a throttled background
+/// reconnect so system sounds never stay permanently muted.
 pub struct SoundEngine {
     bank: SoundBank,
-    tx: Option<pw::channel::Sender<EngineCmd>>,
+    tx: Arc<Mutex<Option<pw::channel::Sender<EngineCmd>>>>,
     active: Arc<AtomicBool>,
     last_latency_us: Arc<AtomicU64>,
+    last_connect: Mutex<Option<Instant>>,
+    connecting: Arc<AtomicBool>,
 }
+
+const RECONNECT_COOLDOWN: Duration = Duration::from_secs(2);
 
 impl SoundEngine {
     /// Start the resident PipeWire mixer thread for `theme`.
@@ -408,12 +414,16 @@ impl SoundEngine {
         let bank = SoundBank::load(theme);
         let active = Arc::new(AtomicBool::new(false));
         let last_latency_us = Arc::new(AtomicU64::new(0));
+        let tx_slot = Arc::new(Mutex::new(None));
+        let connecting = Arc::new(AtomicBool::new(false));
         if env::var_os("AURORA_AUDIO_NO_PIPEWIRE").is_some() {
             return Self {
                 bank,
-                tx: None,
+                tx: tx_slot,
                 active,
                 last_latency_us,
+                last_connect: Mutex::new(None),
+                connecting,
             };
         }
 
@@ -421,25 +431,34 @@ impl SoundEngine {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
         let active_clone = active.clone();
         let latency_clone = last_latency_us.clone();
+        let tx_cleanup = tx_slot.clone();
 
         let spawned = thread::Builder::new()
             .name("aurora-audio-mixer".to_string())
             .spawn(move || {
                 run_resident_loop(pw_rx, ready_tx, active_clone, latency_clone);
+                if let Ok(mut guard) = tx_cleanup.lock() {
+                    *guard = None;
+                }
             });
 
         let connected = spawned.is_ok()
             && matches!(ready_rx.recv_timeout(Duration::from_millis(600)), Ok(true));
+        if connected && let Ok(mut guard) = tx_slot.lock() {
+            *guard = Some(pw_tx);
+        }
         Self {
             bank,
-            tx: connected.then_some(pw_tx),
+            tx: tx_slot,
             active,
             last_latency_us,
+            last_connect: Mutex::new(Some(Instant::now())),
+            connecting,
         }
     }
 
     pub fn is_connected(&self) -> bool {
-        self.tx.is_some()
+        self.tx.lock().ok().is_some_and(|guard| guard.is_some())
     }
 
     pub fn theme(&self) -> SoundTheme {
@@ -453,22 +472,87 @@ impl SoundEngine {
         }
     }
 
+    fn schedule_reconnect(&self, pending: Option<(SoundEvent, Arc<[f32]>, f32)>) {
+        if env::var_os("AURORA_AUDIO_NO_PIPEWIRE").is_some() {
+            return;
+        }
+        let now = Instant::now();
+        let Ok(mut last) = self.last_connect.lock() else {
+            return;
+        };
+        if last.is_some_and(|prev| now.saturating_duration_since(prev) < RECONNECT_COOLDOWN) {
+            return;
+        }
+        if self.connecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        *last = Some(now);
+        drop(last);
+
+        let tx_slot = self.tx.clone();
+        let active_clone = self.active.clone();
+        let latency_clone = self.last_latency_us.clone();
+        let connecting_flag = self.connecting.clone();
+        let spawned = thread::Builder::new()
+            .name("aurora-audio-mixer".to_string())
+            .spawn(move || {
+                let (pw_tx, pw_rx) = pw::channel::channel::<EngineCmd>();
+                let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+                let tx_install = tx_slot.clone();
+                let _ = thread::Builder::new()
+                    .name("aurora-audio-connect".to_string())
+                    .spawn(move || {
+                        let ok =
+                            matches!(ready_rx.recv_timeout(Duration::from_millis(800)), Ok(true));
+                        if ok {
+                            if let Some((event, pcm, gain)) = pending {
+                                let _ = pw_tx.send(EngineCmd::Play {
+                                    event,
+                                    pcm,
+                                    gain,
+                                    triggered_at: Instant::now(),
+                                });
+                            }
+                            if let Ok(mut guard) = tx_install.lock() {
+                                *guard = Some(pw_tx);
+                            }
+                        }
+                        connecting_flag.store(false, Ordering::Release);
+                    });
+                run_resident_loop(pw_rx, ready_tx, active_clone, latency_clone);
+                if let Ok(mut guard) = tx_slot.lock() {
+                    *guard = None;
+                }
+            });
+        if spawned.is_err() {
+            self.connecting.store(false, Ordering::Release);
+        }
+    }
+
     /// Trigger a preloaded sound effect with `gain` (`0.0..=1.0`).
     /// Non-blocking; returns `true` if dispatched to the resident mixer.
     pub fn play(&self, event: SoundEvent, gain: f32) -> bool {
-        let Some(tx) = self.tx.as_ref() else {
-            return false;
-        };
         let Some(pcm) = self.bank.get(event) else {
             return false;
         };
-        tx.send(EngineCmd::Play {
-            event,
-            pcm,
-            gain,
-            triggered_at: Instant::now(),
-        })
-        .is_ok()
+        if let Ok(mut guard) = self.tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            if tx
+                .send(EngineCmd::Play {
+                    event,
+                    pcm: pcm.clone(),
+                    gain,
+                    triggered_at: Instant::now(),
+                })
+                .is_ok()
+            {
+                return true;
+            }
+            *guard = None;
+        }
+        self.schedule_reconnect(Some((event, pcm, gain)));
+        false
     }
 
     pub fn last_latency_micros(&self) -> u64 {
@@ -482,7 +566,9 @@ impl SoundEngine {
 
 impl Drop for SoundEngine {
     fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
+        if let Ok(mut guard) = self.tx.lock()
+            && let Some(tx) = guard.take()
+        {
             let _ = tx.send(EngineCmd::Stop);
         }
     }
@@ -555,51 +641,86 @@ fn run_resident_loop(
     }));
 
     let mixer_cb = mixer.clone();
-    let active_cb = active_flag.clone();
+    let mixer_state = mixer.clone();
+    let active_state = active_flag.clone();
+    let mainloop_err = mainloop.downgrade();
     let Ok(_listener) = stream
         .add_local_listener_with_user_data(())
+        .state_changed(move |stream, (), _old, new| match new {
+            pw::stream::StreamState::Streaming => {
+                active_state.store(true, Ordering::Relaxed);
+            }
+            pw::stream::StreamState::Paused => {
+                // If a sound was queued while the stream was still Connecting
+                // (for example, the login chord on the shell's first frame),
+                // activate now that PipeWire has negotiated the format.
+                let has_voices = mixer_state
+                    .lock()
+                    .is_ok_and(|guard| guard.active_voices() > 0);
+                if has_voices {
+                    let _ = stream.set_active(true);
+                } else {
+                    active_state.store(false, Ordering::Relaxed);
+                }
+            }
+            pw::stream::StreamState::Unconnected => {
+                active_state.store(false, Ordering::Relaxed);
+            }
+            pw::stream::StreamState::Error(_) => {
+                active_state.store(false, Ordering::Relaxed);
+                if let Some(ml) = mainloop_err.upgrade() {
+                    ml.quit();
+                }
+            }
+            pw::stream::StreamState::Connecting => {}
+        })
         .process(move |stream, ()| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let datas = buffer.datas_mut();
-            if datas.is_empty() {
-                return;
-            }
-            let stride = (CHANNELS * std::mem::size_of::<f32>()) as i32;
-            let Some(bytes) = datas[0].data() else {
-                return;
-            };
-            let frame_bytes = stride as usize;
-            let max_frames = bytes.len() / frame_bytes;
-            let target_frames = max_frames.min(512);
-            let sample_count = target_frames * CHANNELS;
+            let should_suspend = {
+                let Some(mut buffer) = stream.dequeue_buffer() else {
+                    return;
+                };
+                let datas = buffer.datas_mut();
+                if datas.is_empty() {
+                    return;
+                }
+                let stride = (CHANNELS * std::mem::size_of::<f32>()) as i32;
+                let Some(bytes) = datas[0].data() else {
+                    return;
+                };
+                let frame_bytes = stride as usize;
+                let max_frames = bytes.len() / frame_bytes;
+                let target_frames = max_frames.min(512);
+                let sample_count = target_frames * CHANNELS;
 
-            let mut stack_buf = [0.0f32; 512 * CHANNELS];
-            let slice = &mut stack_buf[..sample_count];
-            let should_suspend = if let Ok(mut guard) = mixer_cb.try_lock() {
-                guard.mix_into(slice, Instant::now());
-                guard.should_suspend_idle()
-            } else {
-                slice.fill(0.0);
-                false
+                let mut stack_buf = [0.0f32; 512 * CHANNELS];
+                let slice = &mut stack_buf[..sample_count];
+                let suspend = if let Ok(mut guard) = mixer_cb.try_lock() {
+                    guard.mix_into(slice, Instant::now());
+                    guard.should_suspend_idle()
+                } else {
+                    slice.fill(0.0);
+                    false
+                };
+
+                let out_bytes = sample_count * std::mem::size_of::<f32>();
+                for (dst, sample) in bytes[..out_bytes]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(slice.iter())
+                {
+                    *dst = sample.to_le_bytes();
+                }
+                let chunk = datas[0].chunk_mut();
+                *chunk.offset_mut() = 0;
+                *chunk.stride_mut() = stride;
+                *chunk.size_mut() = out_bytes as u32;
+                suspend
             };
 
-            let out_bytes = sample_count * std::mem::size_of::<f32>();
-            for (dst, sample) in bytes[..out_bytes]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(slice.iter())
-            {
-                *dst = sample.to_le_bytes();
-            }
-            let chunk = datas[0].chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = stride;
-            *chunk.size_mut() = out_bytes as u32;
-
-            if should_suspend && active_cb.swap(false, Ordering::Relaxed) {
+            // Queue `buffer` back before deactivating the stream so the last
+            // silence tail drains cleanly without stalling PipeWire.
+            if should_suspend {
                 let _ = stream.set_active(false);
             }
         })
@@ -635,7 +756,6 @@ fn run_resident_loop(
     let mainloop_weak = mainloop.downgrade();
     let stream_cmd = stream.clone();
     let mixer_cmd = mixer.clone();
-    let active_cmd = active_flag.clone();
     let _attached = rx.attach(mainloop.loop_(), move |cmd| match cmd {
         EngineCmd::Play {
             event,
@@ -647,7 +767,10 @@ fn run_resident_loop(
                 .lock()
                 .map(|mut g| g.trigger(event, pcm, gain, triggered_at))
                 .unwrap_or(false);
-            if triggered && !active_cmd.swap(true, Ordering::Relaxed) {
+            // Only call `set_active(true)` once the stream has reached Paused;
+            // if it is still Connecting, `state_changed` will activate it as
+            // soon as format negotiation completes.
+            if triggered && matches!(stream_cmd.state(), pw::stream::StreamState::Paused) {
                 let _ = stream_cmd.set_active(true);
             }
         }

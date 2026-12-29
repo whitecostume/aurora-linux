@@ -1554,11 +1554,19 @@ impl App {
                     return;
                 }
                 Hit::Maximize => {
+                    self.send_shell_event(ShellEvent::Sound {
+                        event: aurora_common::ipc::SoundEvent::ButtonClick,
+                        volume_hint: None,
+                    });
                     self.toggle_maximize(index);
                     self.grab = None;
                     return;
                 }
                 Hit::Minimize => {
+                    self.send_shell_event(ShellEvent::Sound {
+                        event: aurora_common::ipc::SoundEvent::ButtonClick,
+                        volume_hint: None,
+                    });
                     self.begin_minimize(index);
                     self.grab = None;
                     return;
@@ -1568,6 +1576,10 @@ impl App {
                     // click leaves fullscreen instead of re-entering it. While
                     // fullscreen the titlebar is not drawn, so the button is
                     // unreachable then; F11 and Escape cover the way back.
+                    self.send_shell_event(ShellEvent::Sound {
+                        event: aurora_common::ipc::SoundEvent::ButtonClick,
+                        volume_hint: None,
+                    });
                     self.set_fullscreen(index, true);
                     self.grab = None;
                     return;

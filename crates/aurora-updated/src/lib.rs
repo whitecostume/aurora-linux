@@ -70,6 +70,8 @@ pub enum Phase {
 pub struct UpdateStatus {
     pub phase: Phase,
     pub current: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<String>,
     pub staged: Option<String>,
     pub update_available: bool,
     /// Pending Flatpak application/runtime updates, across the system and the
@@ -97,6 +99,7 @@ impl Default for UpdateStatus {
         Self {
             phase: Phase::Idle,
             current: None,
+            available: None,
             staged: None,
             update_available: false,
             flatpak_updates: 0,
@@ -926,6 +929,7 @@ impl Inner {
                     first_line(&output.stderr)
                         .unwrap_or_else(|| format!("bootc exited with {}", output.status))
                 })?;
+                let available_version = available.then(|| check_version(&output)).flatten();
                 let message = first_line(&output.stdout).unwrap_or_else(|| {
                     if available {
                         "Update available".into()
@@ -933,12 +937,13 @@ impl Inner {
                         "System is up to date".into()
                     }
                 });
-                Ok((available, message))
+                Ok((available, available_version, message))
             });
         self.set_status(|status| match &result {
-            Ok((available, message)) => {
+            Ok((available, available_version, message)) => {
                 status.phase = Phase::Idle;
                 status.update_available = *available;
+                status.available = available_version.clone();
                 status.last_checked = Some(now_seconds());
                 status.message = message.clone();
             }
@@ -1028,7 +1033,9 @@ impl Inner {
                     self.finish_download(|status| {
                         status.phase = Phase::Staged;
                         status.progress = 1.0;
-                        status.staged = staged.or(status.staged.clone());
+                        status.staged = staged
+                            .or(status.staged.clone())
+                            .or(status.available.clone());
                         status.current = current.or(status.current.clone());
                         status.message = "Update staged; reboot to apply".to_string();
                     });
@@ -1036,6 +1043,7 @@ impl Inner {
                 Ok(false) => self.finish_download(|status| {
                     status.phase = Phase::Idle;
                     status.update_available = false;
+                    status.available = None;
                     status.staged = None;
                     status.progress = 0.0;
                     status.message = "System is up to date".to_string();
@@ -1306,6 +1314,8 @@ impl Inner {
         self.set_status(|status| {
             status.phase = Phase::Rebooting;
             status.progress = 1.0;
+            status.update_available = false;
+            status.available = None;
             status.staged = staged;
             status.current = current.or(status.current.clone());
             status.message = "Rollback staged; restarting".to_string();
@@ -1815,6 +1825,24 @@ fn check_verdict(output: &std::process::Output) -> Option<bool> {
     }
 }
 
+/// Extract the available image version from `bootc upgrade --check`.
+///
+/// bootc 1.17.6 prints an indented `Version: <value>` line after
+/// `Update available for: …` whenever the remote image carries an OCI version
+/// label.
+fn check_version(output: &std::process::Output) -> Option<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            let value = line.trim().strip_prefix("Version:")?.trim();
+            value
+                .split_whitespace()
+                .next()
+                .filter(|version| !version.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 fn load_status(path: &Path) -> Option<UpdateStatus> {
     let text = fs::read_to_string(path).ok()?;
     let mut status: UpdateStatus = serde_json::from_str(&text).ok()?;
@@ -2219,6 +2247,7 @@ mod tests {
         let status = UpdateStatus {
             phase: Phase::Staged,
             current: Some("v1".to_string()),
+            available: Some("v2".to_string()),
             staged: Some("v2".to_string()),
             update_available: true,
             flatpak_updates: 2,
@@ -2238,6 +2267,7 @@ mod tests {
         assert!(json.contains("\"phase\":\"staged\""));
         let parsed: UpdateStatus = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.phase, Phase::Staged);
+        assert_eq!(parsed.available.as_deref(), Some("v2"));
         assert_eq!(parsed.staged.as_deref(), Some("v2"));
         assert_eq!(parsed.last_checked, Some(42));
         assert_eq!(parsed.flatpak_updates, 2);
@@ -2850,5 +2880,34 @@ esac
         // error is a failure — neither may be read as "up to date".
         assert_eq!(check_verdict(&output(77, "", "")), None);
         assert_eq!(check_verdict(&output(2, "", "usage error")), None);
+
+        assert_eq!(
+            check_version(&output(
+                0,
+                "Update available for: ghcr.io/x\n  Version: v0.0.5-beta.12\n  Digest: sha256:abc\n",
+                ""
+            )),
+            Some("v0.0.5-beta.12".to_string())
+        );
+        assert_eq!(
+            check_version(&output(
+                0,
+                "Update available for: ghcr.io/x\n  Version: v0.0.5-beta.12 (2026-12-29T00:00:00Z)\n",
+                ""
+            )),
+            Some("v0.0.5-beta.12".to_string())
+        );
+        assert_eq!(
+            check_version(&output(
+                0,
+                "Update available for: ghcr.io/x\n  Version:   \n",
+                ""
+            )),
+            None
+        );
+        assert_eq!(
+            check_version(&output(0, "Update available for: ghcr.io/x\n", "")),
+            None
+        );
     }
 }

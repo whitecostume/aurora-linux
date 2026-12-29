@@ -414,6 +414,7 @@ apps-updatable = { $arg0 } 個のアプリを更新できます
 image-up-to-date = システムイメージは最新です。
 system-up-to-date = システムイメージは最新です
 current-image-is = 現在のイメージ：{ $arg0 }
+available-version-is = 利用可能なバージョン：{ $arg0 }
 unknown-image = 不明なイメージ
 apps-check-failed = 一部のアプリの更新を確認できませんでした。再試行してください。
 current-system = 現在のシステム

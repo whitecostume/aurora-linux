@@ -108,26 +108,35 @@ pub(crate) fn release_version(current: Option<&str>) -> Option<String> {
     resolve_release(current, option_env!("AURORA_RELEASE_VERSION")).map(str::to_owned)
 }
 
-fn resolve_release<'a>(current: Option<&'a str>, packaged: Option<&'a str>) -> Option<&'a str> {
+pub(crate) fn available_release_version(available: Option<&str>) -> Option<String> {
+    parse_release_tag(available?).map(str::to_owned)
+}
+
+fn parse_release_tag(tag: &str) -> Option<&str> {
     fn number(value: &str) -> bool {
         !value.is_empty()
             && (value == "0" || !value.starts_with('0'))
             && value.bytes().all(|b| b.is_ascii_digit())
     }
-    [current, packaged].into_iter().flatten().find_map(|tag| {
-        let version = tag.trim().strip_prefix('v')?;
-        let core = match version.split_once("-beta.") {
-            Some((core, beta)) if number(beta) => core,
-            Some(_) => return None,
-            None => version,
-        };
-        let mut parts = core.split('.');
-        ([parts.next()?, parts.next()?, parts.next()?]
-            .into_iter()
-            .all(number)
-            && parts.next().is_none())
-        .then_some(version)
-    })
+    let version = tag.trim().strip_prefix('v')?;
+    let core = match version.split_once("-beta.") {
+        Some((core, beta)) if number(beta) => core,
+        Some(_) => return None,
+        None => version,
+    };
+    let mut parts = core.split('.');
+    ([parts.next()?, parts.next()?, parts.next()?]
+        .into_iter()
+        .all(number)
+        && parts.next().is_none())
+    .then_some(version)
+}
+
+fn resolve_release<'a>(current: Option<&'a str>, packaged: Option<&'a str>) -> Option<&'a str> {
+    [current, packaged]
+        .into_iter()
+        .flatten()
+        .find_map(parse_release_tag)
 }
 
 fn release_label(update: &UpdateInfo, machine: &Machine) -> String {
@@ -312,6 +321,31 @@ fn to_rect(r: SceneRect, dx: i32, dy: i32) -> Rect {
     }
 }
 
+fn update_detail(
+    info: &UpdateInfo,
+    is_available: bool,
+    is_downloading: bool,
+    is_staged: bool,
+    is_error: bool,
+    detail: &str,
+) -> String {
+    let current = tr::one(tr::Key::CurrentImageIs, info.display_version());
+    if is_available
+        && !is_error
+        && let Some(version) = &info.available
+    {
+        return format!(
+            "{current} · {}",
+            tr::one(tr::Key::AvailableVersionIs, version)
+        );
+    }
+    if (is_downloading || is_staged) && !detail.is_empty() && !is_error {
+        format!("{current} · {detail}")
+    } else {
+        current
+    }
+}
+
 /// Build the unified About & Updates overview page (UF30).
 pub(crate) fn build_overview(
     data: &AboutData<'_>,
@@ -458,12 +492,14 @@ pub(crate) fn build_overview(
     let is_error = !info.error.is_empty() || matches!(phase, "unknown" | "failed");
     let is_available = info.update_available && phase == "idle" && !is_error;
     let (headline, detail) = info.headline();
-    let current = tr::one(tr::Key::CurrentImageIs, info.display_version());
-    let detail = if (is_downloading || is_staged) && !detail.is_empty() && !is_error {
-        format!("{current} · {detail}")
-    } else {
-        current
-    };
+    let detail = update_detail(
+        info,
+        is_available,
+        is_downloading,
+        is_staged,
+        is_error,
+        &detail,
+    );
     let (dot_color, badge_text, badge_bg, badge_fg) = if is_downloading {
         (
             theme.info,
@@ -1410,6 +1446,36 @@ mod tests {
             assert_eq!(resolve_release(current, packaged), Some("1.2.3-beta.10"));
             assert_eq!(resolve_release(current, None), None);
         }
+        assert_eq!(
+            available_release_version(Some("v0.0.5-beta.12")),
+            Some("0.0.5-beta.12".into())
+        );
+        assert_eq!(available_release_version(Some("44.20261227.0")), None);
+        assert_eq!(available_release_version(None), None);
+    }
+
+    #[test]
+    fn available_update_detail_shows_the_available_system_version() {
+        let _lock = crate::tests::LANGUAGE_LOCK.lock().unwrap();
+        aurora_common::i18n::set_language(aurora_common::i18n::Language::ZhCn);
+        let mut update = UpdateInfo::empty();
+        update.phase = "idle".into();
+        update.current = release_version(Some("v0.0.5-beta.11"));
+        update.available = available_release_version(Some("v0.0.5-beta.12"));
+        update.update_available = true;
+        let (_, headline_detail) = update.headline();
+        assert_eq!(headline_detail, "可用版本：0.0.5-beta.12");
+        assert_eq!(
+            update_detail(&update, true, false, false, false, &headline_detail),
+            "当前镜像：0.0.5-beta.11 · 可用版本：0.0.5-beta.12"
+        );
+        update.available = None;
+        let (_, fallback_detail) = update.headline();
+        assert_eq!(fallback_detail, "当前镜像：0.0.5-beta.11");
+        assert_eq!(
+            update_detail(&update, true, false, false, false, &fallback_detail),
+            "当前镜像：0.0.5-beta.11"
+        );
     }
 
     #[test]

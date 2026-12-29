@@ -414,6 +414,7 @@ apps-updatable = { $arg0 } Apps aktualisierbar
 image-up-to-date = Das System-Image ist aktuell.
 system-up-to-date = Das Systemabbild ist aktuell
 current-image-is = Aktuelles Image: { $arg0 }
+available-version-is = Verfügbare Version: { $arg0 }
 unknown-image = Unbekanntes Image
 apps-check-failed = Einige App-Updates konnten nicht geprüft werden. Erneut versuchen.
 current-system = Aktuelles System
