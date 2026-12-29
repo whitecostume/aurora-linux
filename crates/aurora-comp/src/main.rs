@@ -1,4 +1,5 @@
 mod background;
+mod capture;
 mod compat;
 mod control;
 mod cursor;

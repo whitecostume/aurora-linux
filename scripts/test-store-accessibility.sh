@@ -177,17 +177,17 @@ for _ in {1..3}; do
     call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
     expect_resize "$before" 'window=828x624 .*toolbar=120 text_size=150 .*columns=1'
 done
-# The compositor can also configure a client below its preferred minimum.
+# Interactive drag respects the store's UF17 minimum size (798x564).
 before=$(wc -l <"$tmp/store.log")
 pointer 922 752
 call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
 call NotifyPointerMotion "$session" '{}' -700.0 0.0 >/dev/null
 call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
-expect_resize "$before" 'window=320x624 .*columns=1'
+expect_resize "$before" 'window=798x624 .*columns=1'
 before=$(wc -l <"$tmp/store.log")
-pointer 414 752
+pointer 892 752
 call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
-call NotifyPointerMotion "$session" '{}' 508.0 0.0 >/dev/null
+call NotifyPointerMotion "$session" '{}' 30.0 0.0 >/dev/null
 call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
 expect_resize "$before" 'window=828x624 .*columns=1'
 kill -0 "${pids[-1]}"
@@ -196,10 +196,10 @@ stop_scene
 
 configure 125 false 2 true
 scene compact 800x600
-expect_layout 'window=698x520 .*toolbar=100 text_size=125 .*card_h=90 columns=1'
+expect_layout 'window=798x564 .*toolbar=100 text_size=125 .*card_h=90 columns=1'
 capture compact-125
 configure 150 false 2 true
-expect_layout 'window=698x520 .*toolbar=120 text_size=150 .*card_h=108 columns=1'
+expect_layout 'window=798x564 .*toolbar=120 text_size=150 .*card_h=108 columns=1'
 capture compact-150
 # Reverse Tab from the start can reach the final card, even below the fold.
 call NotifyKeyboardKeycode "$session" '{}' 42 1 >/dev/null
@@ -207,7 +207,7 @@ key 15
 call NotifyKeyboardKeycode "$session" '{}' 42 0 >/dev/null
 expect_layout 'card_h=108 columns=1 .*scroll=[1-9].*focus-visible=true'
 key 28
-expect_layout 'window=698x520 .*toolbar=87 text_size=150 .*state=detail id=org.example.App19'
+expect_layout 'window=798x564 .*toolbar=87 text_size=150 .*state=detail id=org.example.App19'
 capture compact-detail-150
 key 1
 expect_layout 'toolbar=120 text_size=150 .*card_h=108 columns=1'

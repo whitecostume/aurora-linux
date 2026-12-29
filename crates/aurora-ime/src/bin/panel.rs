@@ -200,10 +200,7 @@ impl SharedPanelState {
     }
 }
 
-fn should_clear_ime_session(
-    prev: Option<&ImeCursorSnapshot>,
-    next: &ImeCursorSnapshot,
-) -> bool {
+fn should_clear_ime_session(prev: Option<&ImeCursorSnapshot>, next: &ImeCursorSnapshot) -> bool {
     if next.sensitive || next.focused_app_id.is_none() {
         return true;
     }
@@ -1036,55 +1033,55 @@ impl WaylandPanelApp {
                 .clone()
                 .or_else(query_compositor_cursor)
         };
-        let (cursor, output, scale_120, sensitive, cursor_active, has_focused_app) = match comp_cursor
-        {
-            Some(snap) => {
-                let out = OutputBounds {
-                    x: snap.output.x,
-                    y: snap.output.y,
-                    width: snap.output.width.max(320),
-                    height: snap.output.height.max(200),
-                };
-                let cur = snap
-                    .cursor
-                    .map(|r| CursorRect {
-                        x: r.x,
-                        y: r.y,
-                        width: r.width,
-                        height: r.height,
-                    })
-                    .or(spot_rect)
-                    .unwrap_or(CursorRect {
-                        x: out.x + 120,
-                        y: out.y + 120,
+        let (cursor, output, scale_120, sensitive, cursor_active, has_focused_app) =
+            match comp_cursor {
+                Some(snap) => {
+                    let out = OutputBounds {
+                        x: snap.output.x,
+                        y: snap.output.y,
+                        width: snap.output.width.max(320),
+                        height: snap.output.height.max(200),
+                    };
+                    let cur = snap
+                        .cursor
+                        .map(|r| CursorRect {
+                            x: r.x,
+                            y: r.y,
+                            width: r.width,
+                            height: r.height,
+                        })
+                        .or(spot_rect)
+                        .unwrap_or(CursorRect {
+                            x: out.x + 120,
+                            y: out.y + 120,
+                            width: 2,
+                            height: 20,
+                        });
+                    (
+                        cur,
+                        out,
+                        snap.scale_120.max(120),
+                        snap.sensitive,
+                        snap.active,
+                        snap.focused_app_id.is_some(),
+                    )
+                }
+                None => {
+                    let out = OutputBounds {
+                        x: 88,
+                        y: 32,
+                        width: 1352,
+                        height: 868,
+                    };
+                    let cur = spot_rect.unwrap_or(CursorRect {
+                        x: 200,
+                        y: 200,
                         width: 2,
                         height: 20,
                     });
-                (
-                    cur,
-                    out,
-                    snap.scale_120.max(120),
-                    snap.sensitive,
-                    snap.active,
-                    snap.focused_app_id.is_some(),
-                )
-            }
-            None => {
-                let out = OutputBounds {
-                    x: 88,
-                    y: 32,
-                    width: 1352,
-                    height: 868,
-                };
-                let cur = spot_rect.unwrap_or(CursorRect {
-                    x: 200,
-                    y: 200,
-                    width: 2,
-                    height: 20,
-                });
-                (cur, out, 120, false, false, true)
-            }
-        };
+                    (cur, out, 120, false, false, true)
+                }
+            };
 
         if !has_focused_app || sensitive {
             if (visible || kimpanel_enabled)

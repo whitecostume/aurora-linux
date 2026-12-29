@@ -93,10 +93,8 @@ impl Shell {
         index: u32,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Top,
             Some(if index == 0 {
                 "aurora-ribbon"

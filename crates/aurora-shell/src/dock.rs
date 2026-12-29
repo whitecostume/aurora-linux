@@ -184,6 +184,7 @@ struct RetainedLayer {
     shadow: Vec<u8>,
     width: i32,
     height: i32,
+    scale_120: u32,
     opacity: f32,
     needs_commit: bool,
     snapshot: Option<aurora_scene::Snapshot>,
@@ -199,9 +200,12 @@ thread_local! {
 /// after a Wayland `layer_surface.configure` ack).
 pub(super) fn mark_needs_commit(surface: &wl_surface::WlSurface) {
     use wayland_client::Proxy;
-    let id = surface.id();
+    mark_needs_commit_id(&surface.id());
+}
+
+pub(super) fn mark_needs_commit_id(id: &wayland_client::backend::ObjectId) {
     RETAINED_LAYERS.with(|map| {
-        if let Some(entry) = map.borrow_mut().get_mut(&id) {
+        if let Some(entry) = map.borrow_mut().get_mut(id) {
             entry.needs_commit = true;
         }
     });
@@ -231,9 +235,12 @@ pub(super) fn submit_with_effects(
     effects: impl Iterator<Item = aurora_ui::ControlEffect>,
 ) -> Result<()> {
     use wayland_client::Proxy;
-    let width = size.0.max(1);
-    let height = size.1.max(1);
+    let logical_w = size.0.max(1);
+    let logical_h = size.1.max(1);
+    let (width, height, scale_120) =
+        crate::surface_scale::configure(surface.wl_surface(), logical_w, logical_h);
     let stride = (width * 4) as usize;
+    let scale_factor = scale_120 as f32 / 120.0;
     let opacity = opacity.clamp(0.0, 1.0);
     let effects: Vec<aurora_ui::ControlEffect> = effects.collect();
     let has_shrink = effects.iter().any(|e| e.scale < 0.999);
@@ -250,6 +257,7 @@ pub(super) fn submit_with_effects(
             shadow: Vec::new(),
             width: 0,
             height: 0,
+            scale_120: 0,
             opacity: -1.0,
             needs_commit: true,
             snapshot: None,
@@ -258,6 +266,7 @@ pub(super) fn submit_with_effects(
             && !has_shrink
             && entry.width == width
             && entry.height == height
+            && entry.scale_120 == scale_120
             && (entry.opacity - opacity).abs() < 1e-4
             && entry
                 .snapshot
@@ -270,11 +279,16 @@ pub(super) fn submit_with_effects(
         entry.needs_commit = false;
         if opacity >= 0.999 && !has_shrink {
             let needed = stride * height as usize;
-            if entry.width != width || entry.height != height || entry.shadow.len() != needed {
+            if entry.width != width
+                || entry.height != height
+                || entry.scale_120 != scale_120
+                || entry.shadow.len() != needed
+            {
                 entry.shadow.resize(needed, 0);
                 entry.shadow.fill(0);
                 entry.width = width;
                 entry.height = height;
+                entry.scale_120 = scale_120;
                 entry.snapshot = None;
             }
             let mut target = aurora_scene::raster::RasterTarget {
@@ -282,7 +296,7 @@ pub(super) fn submit_with_effects(
                 width,
                 height,
                 stride,
-                scale_120: 120,
+                scale_120,
             };
             if let Ok(mut dmg) =
                 target.paint_with_text(&snapshot, entry.snapshot.as_ref(), Some(fonts))
@@ -300,6 +314,7 @@ pub(super) fn submit_with_effects(
         // on the next frame, but mark shadow invalid so post-animation repairs cleanly.
         entry.width = 0;
         entry.height = 0;
+        entry.scale_120 = 0;
         entry.opacity = opacity;
         entry.snapshot = Some(snapshot.clone());
         false
@@ -330,9 +345,14 @@ pub(super) fn submit_with_effects(
         if opacity <= 0.001 {
             shm_canvas.fill(0);
         } else {
-            let image =
-                aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
-                    .map_err(|err| anyhow::anyhow!("Skia scene raster failed: {err}"))?;
+            let image = aurora_scene::raster::snapshot_image(
+                &snapshot,
+                Some(fonts),
+                width,
+                height,
+                scale_factor,
+            )
+            .map_err(|err| anyhow::anyhow!("Skia scene raster failed: {err}"))?;
             aurora_scene::raster::composite_transformed_argb8888(
                 shm_canvas,
                 width,
@@ -348,13 +368,13 @@ pub(super) fn submit_with_effects(
             .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
         }
         for effect in effects {
-            aurora_text::shrink_region(
-                shm_canvas,
+            let phys_bounds = crate::surface_scale::scale_rect(
+                effect.bounds.rect(),
+                scale_120,
                 width,
                 height,
-                effect.bounds.rect(),
-                effect.scale,
             );
+            aurora_text::shrink_region(shm_canvas, width, height, phys_bounds, effect.scale);
         }
         surface.wl_surface().damage_buffer(0, 0, width, height);
     }
@@ -488,6 +508,7 @@ impl Shell {
             .as_ref()
             .filter(|drag| drag.active && drag.dock_index == dock_index)
             .map(|drag| (drag.current_index, drag.pointer, drag.axis_offset));
+        #[allow(clippy::type_complexity)]
         let mut dragged_overlay: Option<(
             chrome::DockCell,
             Option<IconImage>,
@@ -531,20 +552,19 @@ impl Shell {
                 slot_hint.stroke = Some(Stroke::new(scale_alpha(theme.accent, 0.55), 1.5));
                 root.children.push(slot_hint);
 
-                let horizontal =
-                    layout.edge == aurora_common::settings::DockPosition::Bottom;
+                let horizontal = layout.edge == aurora_common::settings::DockPosition::Bottom;
                 let first = layout.apps.first().unwrap().region;
                 let last = layout.apps.last().unwrap().region;
                 let mut floating = cell.clone();
                 if horizontal {
-                    let target_x = (pointer.0 - axis_offset - cell.region.width / 2.0)
-                        .clamp(first.x, last.x);
+                    let target_x =
+                        (pointer.0 - axis_offset - cell.region.width / 2.0).clamp(first.x, last.x);
                     let dx = target_x - cell.region.x;
                     floating.region.x += dx;
                     floating.icon.x += dx;
                 } else {
-                    let target_y = (pointer.1 - axis_offset - cell.region.height / 2.0)
-                        .clamp(first.y, last.y);
+                    let target_y =
+                        (pointer.1 - axis_offset - cell.region.height / 2.0).clamp(first.y, last.y);
                     let dy = target_y - cell.region.y;
                     floating.region.y += dy;
                     floating.icon.y += dy;

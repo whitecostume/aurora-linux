@@ -496,9 +496,8 @@ impl Shell {
         qh: &QueueHandle<Self>,
     ) -> Result<WindowPanel> {
         let pool = SlotPool::new((region.width * region.height * 4.0) as usize, &self.shm)?;
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Overlay,
             Some(if mode == Mode::Expose {
                 "aurora-app-expose"

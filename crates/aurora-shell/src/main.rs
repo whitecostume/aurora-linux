@@ -39,6 +39,7 @@ mod ribbon;
 mod ribbon_text;
 mod search_ime;
 mod session_menu;
+mod surface_scale;
 mod tray;
 mod workspace_menu;
 use ai_session::*;
@@ -299,6 +300,7 @@ fn main() -> Result<()> {
     let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let initial_ime_status = ime_menu::read_ime_status(settings.language);
     let initial_sound_theme = settings.sound.theme;
+    let scale_globals = surface_scale::ShellScaleGlobals::bind(&globals, &qh);
     let mut shell = Shell {
         pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
@@ -308,6 +310,7 @@ fn main() -> Result<()> {
         seat_state,
         search_ime: search_ime::SearchIme::new(&globals, &qh),
         layer_shell,
+        scale_globals,
         shm,
         transfer: desktop::transfer::Transfer::new(&event_loop, &globals, &qh)?,
         globals,
@@ -950,6 +953,7 @@ struct Shell {
     seat_state: SeatState,
     search_ime: search_ime::SearchIme,
     layer_shell: LayerShell,
+    scale_globals: surface_scale::ShellScaleGlobals,
     shm: Shm,
 
     /// One 32 px ribbon per output, in the compositor's output order.
@@ -1203,6 +1207,35 @@ impl Shell {
         if let Some(anim) = anim {
             anim.destroy();
         }
+    }
+
+    fn create_layer_surface(
+        &self,
+        qh: &QueueHandle<Self>,
+        layer: Layer,
+        namespace: Option<&str>,
+        output: Option<&wl_output::WlOutput>,
+    ) -> LayerSurface {
+        let surface = self.compositor_state.create_surface(qh);
+        let layer_surface = self
+            .layer_shell
+            .create_layer_surface(qh, surface, layer, namespace, output);
+        let int_scale = output
+            .and_then(|o| self.output_state.info(o))
+            .or_else(|| {
+                self.output_state
+                    .outputs()
+                    .next()
+                    .and_then(|o| self.output_state.info(&o))
+            })
+            .map_or(1, |info| info.scale_factor.max(1));
+        surface_scale::attach(
+            &self.scale_globals,
+            layer_surface.wl_surface(),
+            int_scale,
+            qh,
+        );
+        layer_surface
     }
 
     fn create_surface_anim(
@@ -2344,6 +2377,22 @@ impl CompositorHandler for Shell {
             .filter(|p| p.layer.wl_surface() == surface)
         {
             p.dirty |= p.scene.set_integer_scale(factor);
+        }
+        if surface_scale::set_integer_scale(surface, factor) {
+            dock::mark_needs_commit(surface);
+            if let Some(launcher) = &mut self.launcher
+                && launcher.surface.wl_surface() == surface
+            {
+                launcher.scene_cache = None;
+            }
+            for output in self.fullscreen_outputs.values_mut() {
+                if let Some(chip) = &mut output.chip
+                    && chip.surface.wl_surface() == surface
+                {
+                    chip.dirty = true;
+                }
+            }
+            self.dirty = true;
         }
     }
 

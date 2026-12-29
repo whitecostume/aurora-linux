@@ -18,6 +18,7 @@ pub(super) struct LauncherSceneCache {
     snapshot: SceneSnapshot,
     image: skia_safe::Image,
     size: (i32, i32),
+    scale_120: u32,
 }
 
 use crate::dock::{
@@ -802,17 +803,28 @@ impl Shell {
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
+        let (phys_w, phys_h, scale_120) =
+            crate::surface_scale::configure(launcher.surface.wl_surface(), width, height);
+        let scale_factor = scale_120 as f32 / 120.0;
         let reuse = launcher.scene_cache.as_ref().is_some_and(|cache| {
-            cache.size == (width, height) && snapshot.damage_since(&cache.snapshot).is_empty()
+            cache.size == (phys_w, phys_h)
+                && cache.scale_120 == scale_120
+                && snapshot.damage_since(&cache.snapshot).is_empty()
         });
         if !reuse {
-            let image =
-                aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
-                    .map_err(|err| anyhow::anyhow!("Skia launcher raster failed: {err}"))?;
+            let image = aurora_scene::raster::snapshot_image(
+                &snapshot,
+                Some(fonts),
+                phys_w,
+                phys_h,
+                scale_factor,
+            )
+            .map_err(|err| anyhow::anyhow!("Skia launcher raster failed: {err}"))?;
             launcher.scene_cache = Some(LauncherSceneCache {
                 snapshot,
                 image,
-                size: (width, height),
+                size: (phys_w, phys_h),
+                scale_120,
             });
         }
         let content_image = &launcher
@@ -828,24 +840,24 @@ impl Shell {
         launcher.close = layout.esc;
         launcher.search_region = layout.search;
 
-        let stride = width * 4;
+        let stride = phys_w * 4;
         let (buffer, shm_canvas) = launcher
             .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+            .create_buffer(phys_w, phys_h, stride, wl_shm::Format::Argb8888)
             .context("creating Skia launcher buffer")?;
         let appearance = launcher.appear.position().clamp(0.0, 1.0);
         let transform = aurora_motion::Transform2D::launcher(appearance);
         let (dx, dy) = transform.offset(width, height);
         aurora_scene::raster::composite_transformed_argb8888(
             shm_canvas,
-            width,
-            height,
+            phys_w,
+            phys_h,
             stride as usize,
             scrim,
             content_image,
             transform.scale,
-            dx,
-            dy,
+            dx * scale_factor,
+            dy * scale_factor,
             appearance,
         )
         .map_err(|err| anyhow::anyhow!("Skia launcher composite failed: {err}"))?;
@@ -871,18 +883,18 @@ impl Shell {
             .map(|(r, _)| r.background())
             .chain([launcher.close.background()]);
         for effect in launcher.feedback.effects(&theme, controls) {
-            aurora_text::shrink_region(
-                shm_canvas,
-                width,
-                height,
+            let phys_bounds = crate::surface_scale::scale_rect(
                 effect.bounds.rect(),
-                effect.scale,
+                scale_120,
+                phys_w,
+                phys_h,
             );
+            aurora_text::shrink_region(shm_canvas, phys_w, phys_h, phys_bounds, effect.scale);
         }
         launcher
             .surface
             .wl_surface()
-            .damage_buffer(0, 0, width, height);
+            .damage_buffer(0, 0, phys_w, phys_h);
         buffer
             .attach_to(launcher.surface.wl_surface())
             .context("attaching Skia launcher buffer")?;

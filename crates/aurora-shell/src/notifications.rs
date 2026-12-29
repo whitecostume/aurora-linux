@@ -142,10 +142,8 @@ impl Shell {
         let card_height = chrome::toast_height(lines) + if has_actions { 26 } else { 0 };
         let surface_height = card_height + TOAST_SHADOW * 2;
 
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-toast"),
             None,
@@ -511,10 +509,8 @@ impl Shell {
             return;
         }
 
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-osd"),
             None,

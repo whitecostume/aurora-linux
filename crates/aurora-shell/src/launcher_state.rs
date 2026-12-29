@@ -293,10 +293,8 @@ impl Shell {
             return Ok(());
         }
 
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-launcher"),
             output.as_ref(),

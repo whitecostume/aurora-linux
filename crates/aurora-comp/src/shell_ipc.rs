@@ -38,15 +38,27 @@ impl App {
             .windows
             .iter()
             .filter(|w| w.listed())
-            .map(|w| WindowInfo {
-                id: w.id,
-                title: w.title.clone(),
-                app_id: w.app_id.clone(),
-                workspace: w.workspace,
-                output: w.output as u32,
-                active: Some(w.id) == active_id,
-                minimized: w.minimized(),
-                mru_rank: focus_ranks.get(&w.id).copied(),
+            .map(|w| {
+                let frame = w.frame_rect();
+                let out_pos = self
+                    .layout
+                    .outputs
+                    .get(w.output)
+                    .map_or(Point::from((0, 0)), |o| o.position);
+                WindowInfo {
+                    id: w.id,
+                    title: w.title.clone(),
+                    app_id: w.app_id.clone(),
+                    workspace: w.workspace,
+                    output: w.output as u32,
+                    active: Some(w.id) == active_id,
+                    minimized: w.minimized(),
+                    mru_rank: focus_ranks.get(&w.id).copied(),
+                    x: frame.loc.x - out_pos.x,
+                    y: frame.loc.y - out_pos.y,
+                    width: frame.size.w,
+                    height: frame.size.h,
+                }
             })
             .collect();
 

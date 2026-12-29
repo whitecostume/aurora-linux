@@ -32,16 +32,16 @@ pub(super) fn dock_drag_slot(layout: &chrome::DockLayout, x: f64, y: f64) -> Opt
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| {
-            let ca = if horizontal {
+            let ca = f64::from(if horizontal {
                 a.region.rect().center_x()
             } else {
                 a.region.rect().center_y()
-            };
-            let cb = if horizontal {
+            });
+            let cb = f64::from(if horizontal {
                 b.region.rect().center_x()
             } else {
                 b.region.rect().center_y()
-            };
+            });
             (coord - ca)
                 .abs()
                 .partial_cmp(&(coord - cb).abs())
@@ -64,17 +64,19 @@ pub(super) fn reorder_dock_pins(
     let mut visible: Vec<String> = dock_apps
         .iter()
         .filter(|id| {
-            existing_pins
-                .iter()
-                .any(|pin| pin.eq_ignore_ascii_case(id))
+            existing_pins.iter().any(|pin| pin.eq_ignore_ascii_case(id))
                 || id.eq_ignore_ascii_case(dragged_id)
         })
         .cloned()
         .collect();
     for (orig_idx, pin) in existing_pins.iter().enumerate() {
         if !visible.iter().any(|id| id.eq_ignore_ascii_case(pin)) {
-            let insert_at = orig_idx.min(visible.len());
-            visible.insert(insert_at, pin.clone());
+            if pin.eq_ignore_ascii_case(chrome::DOCK_SETTINGS_ID) {
+                visible.push(pin.clone());
+            } else {
+                let insert_at = orig_idx.min(visible.len());
+                visible.insert(insert_at, pin.clone());
+            }
         }
     }
     visible
@@ -253,9 +255,8 @@ impl Shell {
         let layout = chrome::dock_for_output(self.dock_apps.len(), true, size, &self.settings.dock);
         let (width, height) = (layout.width, layout.height);
         let pool = SlotPool::new((width * height * 4) as usize, &self.shm)?;
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Top,
             Some("aurora-dock"),
             Some(output),
@@ -534,9 +535,8 @@ impl Shell {
             scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Overlay,
             Some("aurora-app-menu"),
             output,
@@ -770,11 +770,11 @@ impl Shell {
         };
         let horizontal =
             self.docks[dock_index].layout.edge == aurora_common::settings::DockPosition::Bottom;
-        let center = if horizontal {
+        let center = f64::from(if horizontal {
             cell.rect().center_x()
         } else {
             cell.rect().center_y()
-        };
+        });
         let coord = if horizontal { pos.0 } else { pos.1 };
         self.dock_drag = Some(DockDrag {
             dock_index,
@@ -1006,7 +1006,10 @@ mod drag_tests {
         let left = chrome::dock_layout(4, true);
         for (idx, cell) in left.apps.iter().enumerate() {
             let r = cell.region.rect();
-            assert_eq!(dock_drag_slot(&left, r.center_x(), r.center_y()), Some(idx));
+            assert_eq!(
+                dock_drag_slot(&left, f64::from(r.center_x()), f64::from(r.center_y())),
+                Some(idx)
+            );
         }
         assert_eq!(dock_drag_slot(&left, 30.0, 0.0), Some(0));
         assert_eq!(dock_drag_slot(&left, 30.0, 999.0), Some(3));
@@ -1019,7 +1022,7 @@ mod drag_tests {
         for (idx, cell) in bottom.apps.iter().enumerate() {
             let r = cell.region.rect();
             assert_eq!(
-                dock_drag_slot(&bottom, r.center_x(), r.center_y()),
+                dock_drag_slot(&bottom, f64::from(r.center_x()), f64::from(r.center_y())),
                 Some(idx)
             );
         }

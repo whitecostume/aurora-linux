@@ -164,10 +164,8 @@ impl Shell {
             .iter()
             .find(|dock| &dock.output == output)
             .map_or(self.screen_size, |dock| dock.size);
-        let wl = self.compositor_state.create_surface(qh);
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            wl,
             Layer::Overlay,
             Some("aurora-workspace-popup"),
             Some(output),

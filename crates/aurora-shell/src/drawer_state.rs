@@ -326,10 +326,8 @@ impl Shell {
         }
 
         let (width, height) = self.drawer_size();
-        let veil_surface = self.compositor_state.create_surface(qh);
-        let veil_layer = self.layer_shell.create_layer_surface(
+        let veil_layer = self.create_layer_surface(
             qh,
-            veil_surface,
             Layer::Overlay,
             Some("aurora-veil"),
             None,
@@ -366,10 +364,8 @@ impl Shell {
             configured: false,
         });
 
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-smart-centre"),
             None,

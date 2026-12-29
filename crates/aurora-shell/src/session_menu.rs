@@ -236,9 +236,8 @@ impl Shell {
         self.close_drawer();
         self.close_launcher();
         self.close_clipboard();
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Overlay,
             Some(if crashed_app.is_some() {
                 "aurora-app-crash"

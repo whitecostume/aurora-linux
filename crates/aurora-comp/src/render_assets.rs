@@ -169,21 +169,35 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
             ScreencopyManagerRequest::CaptureOutput {
                 frame,
                 overlay_cursor,
-                output: _,
-            } => {
-                let size = state.output_size().to_buffer(1, Transform::Normal);
-                let region = Rectangle::from_size(size);
-                init_screencopy_frame(data_init, frame, region, overlay_cursor != 0);
-            }
+                output,
+            } => match crate::capture::screencopy_region(state, &output, None) {
+                Some(region) => {
+                    init_screencopy_frame(data_init, frame, region, overlay_cursor != 0)
+                }
+                None => {
+                    let frame = data_init.init(
+                        frame,
+                        ScreencopyFrameData {
+                            region: Rectangle::from_size(Size::from((0, 0))),
+                            overlay_cursor: false,
+                        },
+                    );
+                    frame.failed();
+                }
+            },
             ScreencopyManagerRequest::CaptureOutputRegion {
                 frame,
                 overlay_cursor,
-                output: _,
+                output,
                 x,
                 y,
                 width,
                 height,
-            } => match clamp_capture_region(state, x, y, width, height) {
+            } => match crate::capture::screencopy_region(
+                state,
+                &output,
+                Some((x, y, width, height)),
+            ) {
                 Some(region) => {
                     init_screencopy_frame(data_init, frame, region, overlay_cursor != 0)
                 }
@@ -226,26 +240,6 @@ pub(super) fn init_screencopy_frame(
         region.size.h.max(0) as u32,
         (region.size.w.max(0) * 4) as u32,
     );
-}
-
-pub(super) fn clamp_capture_region(
-    state: &App,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> Option<Rectangle<i32, BufferCoord>> {
-    let full = state.output_size().to_buffer(1, Transform::Normal);
-    let left = x.max(0);
-    let top = y.max(0);
-    let right = x.saturating_add(width).min(full.w);
-    let bottom = y.saturating_add(height).min(full.h);
-    (right > left && bottom > top).then(|| {
-        Rectangle::new(
-            Point::from((left, top)),
-            Size::from((right - left, bottom - top)),
-        )
-    })
 }
 
 impl GlobalDispatch<OrgAuroraAcrylicManagerV1, ()> for App {

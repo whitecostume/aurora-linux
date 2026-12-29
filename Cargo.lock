@@ -829,6 +829,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "pipewire",
  "smithay-client-toolkit",
  "wayland-client",

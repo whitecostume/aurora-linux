@@ -22,7 +22,7 @@ export WAYLAND_DISPLAY=aurora-dock-unsaved AURORA_SESSION_FILE="$tmp/session.jso
 export AURORA_PORTAL_AUTO_APPROVE=1 AURORA_ASSET_DIR="$PWD/resources/assets"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
-printf '%s\n' '{"dock_pins":["org.aurora.Editor"],"reduce_motion":true}' > "$XDG_CONFIG_HOME/aurora/settings.json"
+printf '%s\n' '{"dock_pins":["org.aurora.Editor","org.aurora.Files"],"reduce_motion":true}' > "$XDG_CONFIG_HOME/aurora/settings.json"
 
 "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 --socket "$WAYLAND_DISPLAY" \
     --test-place 130,150 > "$tmp/comp.log" 2>&1 & pids+=("$!")
@@ -71,6 +71,16 @@ open_close_menu() {
 }
 
 press 30 # A inserts "a" at the start of the file.
+# Clicking the SSD titlebar close button (x=1288, y=167 for 1184 px frame at x=130)
+# must keep the window visible and listed while the editor prompts to save.
+click 1288 167 272
+sleep .25
+kill -0 "$editor"
+[[ $(cat "$notes") == original ]]
+! grep -q 'snapshot windows=0' "$tmp/shell.log"
+press 1 # Cancel the editor's close confirmation before testing Dock close.
+sleep .1
+
 open_close_menu
 press 111 # Delete requests a normal single-window close.
 wait_for_log "$tmp/comp.log" 'Close { id: 1 }'
@@ -88,10 +98,26 @@ for _ in {1..50}; do
     sleep .1
 done
 [[ $(cat "$notes") == aoriginal ]]
-open_close_menu
+
+# Drag Editor (slot 0, y=164) past Files (slot 1, y=215) to reorder dock_pins.
+move 45 164
+call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+move 45 188
+move 45 215
+call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+wait_for_log "$tmp/shell.log" 'dock reordered org.aurora.Editor from 0 to 1'
+python3 - "$XDG_CONFIG_HOME/aurora/settings.json" <<'PY'
+import json, sys
+pins = json.load(open(sys.argv[1]))["dock_pins"]
+assert pins == ["org.aurora.Files", "org.aurora.Editor"], pins
+PY
+
+# Editor now sits in slot 1 (y=215); right-click opens its window menu there.
+click 45 215 273
+sleep .12
 # The row-end close button must not activate the window.
-click 338 97 272
+click 338 148 272
 timeout 6 tail --pid="$editor" -f /dev/null
 wait "$editor"
 [[ $(grep -c 'Close { id: 1 }' "$tmp/comp.log") == 2 ]]
-echo 'Editor rejected Dock close with unsaved work, then saved and closed via the mouse.'
+echo 'Editor rejected titlebar & Dock close with unsaved work, Dock drag reordered pins, and save+close succeeded.'

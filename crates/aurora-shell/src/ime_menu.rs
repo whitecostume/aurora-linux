@@ -412,9 +412,8 @@ impl Shell {
         let card = self.measure_ime_menu_card(&entries, anchor_right_x, size, scale);
         let pool = SlotPool::new((size.0 * size.1 * 4).max(4) as usize, &self.shm)
             .context("creating IME menu shm pool")?;
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Overlay,
             Some("aurora-ime-menu"),
             Some(output),

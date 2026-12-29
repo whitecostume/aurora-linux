@@ -1926,6 +1926,27 @@ impl App {
                         state.send_shell_event(ShellEvent::ToggleClipboard);
                         return FilterResult::Intercept(());
                     }
+                    // Super+Shift+S opens the native screenshot/recording toolbar
+                    // (evdev 31 + 8 = 39 for `s`, UF46).
+                    if code == 39 && mods.shift && !mods.ctrl && !mods.alt && !state.installer_kiosk
+                    {
+                        let output = state.workspace_input_output() as u32;
+                        state.send_shell_event(ShellEvent::OpenCapture { output });
+                        return FilterResult::Intercept(());
+                    }
+                }
+                // PrintScreen opens the native screenshot/recording toolbar
+                // (evdev 99 + 8 = 107, UF46).
+                if key_state == KeyState::Pressed
+                    && code == 107
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !mods.logo
+                    && !state.installer_kiosk
+                {
+                    let output = state.workspace_input_output() as u32;
+                    state.send_shell_event(ShellEvent::OpenCapture { output });
+                    return FilterResult::Intercept(());
                 }
                 // The media keys. They are handled by the shell, which owns the
                 // level caches and the OSD, so the compositor only maps the keycode

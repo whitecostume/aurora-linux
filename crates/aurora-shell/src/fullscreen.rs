@@ -253,10 +253,11 @@ impl Shell {
     /// thing they need to see is how to get back out. It then hides three
     /// seconds after the pointer last moves, which the main loop drives.
     pub(super) fn ensure_chip(&mut self, name: &str, qh: &QueueHandle<Self>) {
-        let Some(entry) = self.fullscreen_outputs.get_mut(name) else {
-            return;
-        };
-        if entry.window.is_none() || entry.chip.is_some() {
+        if self
+            .fullscreen_outputs
+            .get(name)
+            .is_none_or(|entry| entry.window.is_none() || entry.chip.is_some())
+        {
             return;
         }
         let Some(output) = self.output_state.outputs().find(|output| {
@@ -276,10 +277,8 @@ impl Shell {
                 return;
             }
         };
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-fullscreen-chip"),
             Some(&output),
@@ -304,6 +303,9 @@ impl Shell {
         if self.settings.reduce_motion {
             appear.snap_to(1.0);
         }
+        let Some(entry) = self.fullscreen_outputs.get_mut(name) else {
+            return;
+        };
         entry.chip = Some(FullscreenChip {
             feedback: aurora_ui::Feedback::default(),
             surface: layer,

@@ -157,10 +157,8 @@ impl Shell {
         let screen_w = self.screen_size.0 as i32;
         let (x, top) = calendar::panel_origin(screen_w);
 
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-calendar"),
             None,

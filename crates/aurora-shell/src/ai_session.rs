@@ -394,10 +394,8 @@ impl Shell {
             self.close_ai_modal();
         }
         let (width, height) = self.screen_size;
-        let surface = self.compositor_state.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(
+        let layer = self.create_layer_surface(
             qh,
-            surface,
             Layer::Overlay,
             Some("aurora-ai-modal"),
             None,

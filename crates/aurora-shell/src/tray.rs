@@ -307,9 +307,8 @@ impl Shell {
             scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
-        let surface = self.layer_shell.create_layer_surface(
+        let surface = self.create_layer_surface(
             qh,
-            self.compositor_state.create_surface(qh),
             Layer::Overlay,
             Some(namespace),
             Some(output),

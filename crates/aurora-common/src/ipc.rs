@@ -890,6 +890,15 @@ pub struct WindowInfo {
     /// Position in the compositor's focus history, with zero most recent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mru_rank: Option<usize>,
+    /// Output-local logical frame geometry used for window-snap screenshots (UF46).
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
 }
 
 /// Centre of the matching icon, in logical pixels relative to its output.
@@ -1077,6 +1086,11 @@ pub enum ShellEvent {
     ToggleSmartCentre,
     /// Toggle the clipboard history popover (Super+V).
     ToggleClipboard,
+    /// Open or toggle the native screenshot & screen-recording overlay toolbar
+    /// (`PrintScreen` / `Super+Shift+S`, UF46).
+    OpenCapture {
+        output: u32,
+    },
     /// Clear the shell's transient surfaces before cycling window focus.
     DismissOverlays,
     /// The pointer pressed on a surface other than the calendar flyout.
