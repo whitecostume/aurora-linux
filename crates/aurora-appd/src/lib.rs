@@ -29,6 +29,7 @@ use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+mod gpu;
 pub mod ime_engine;
 pub mod sni_gate;
 
@@ -1482,8 +1483,8 @@ impl Sandbox {
             command.arg("--ro-bind").arg(bus).arg("/run/app/bus");
         }
 
-        if self.policy.gpu && Path::new("/dev/dri").exists() {
-            command.arg("--dev-bind").arg("/dev/dri").arg("/dev/dri");
+        if self.policy.gpu {
+            gpu::apply_sandbox_gpu_mounts(&mut command);
         }
 
         // Everything outside the app-space mounts is read-only: the sandbox
@@ -1530,6 +1531,13 @@ impl Sandbox {
                 set("QT_QPA_PLATFORM", OsStr::new("wayland;xcb"));
                 set("ELECTRON_OZONE_PLATFORM_HINT", OsStr::new("auto"));
                 set("GDK_BACKEND", OsStr::new("wayland,x11"));
+                if let Some(backend) = env::var_os("WGPU_BACKEND").filter(|v| !v.is_empty()) {
+                    set("WGPU_BACKEND", &backend);
+                } else if self.policy.gpu
+                    && gpu::prefer_wgpu_vulkan(true, None, Path::new("/sys/class/drm"))
+                {
+                    set("WGPU_BACKEND", OsStr::new("vulkan"));
+                }
             }
         }
         if self.bus_socket.is_some() {
@@ -1697,6 +1705,29 @@ fn build_flatpak_command(
     target: FlatpakTarget<'_>,
     managed_network: bool,
 ) -> Command {
+    build_flatpak_command_with_drm(
+        id,
+        policy,
+        arguments,
+        file,
+        target,
+        managed_network,
+        env::var_os("WGPU_BACKEND").as_deref(),
+        Path::new("/sys/class/drm"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_flatpak_command_with_drm(
+    id: &AppId,
+    policy: &AppPolicy,
+    arguments: &[OsString],
+    file: Option<&Path>,
+    target: FlatpakTarget<'_>,
+    managed_network: bool,
+    wgpu_backend: Option<&OsStr>,
+    drm_sysfs: &Path,
+) -> Command {
     let flatpak = env::var_os("AURORA_FLATPAK").unwrap_or_else(|| OsString::from("flatpak"));
     // Run flatpak through appd's OOM shim so the whole application tree starts
     // at oom_score_adj=500 and is killed before the session. flatpak's own
@@ -1757,9 +1788,19 @@ fn build_flatpak_command(
     if file.is_some() {
         command.arg("--file-forwarding");
     }
-    command
-        .arg("--env=XDG_CURRENT_DESKTOP=Aurora")
-        .arg(id.as_str());
+    command.arg("--env=XDG_CURRENT_DESKTOP=Aurora");
+    if gpu::prefer_wgpu_vulkan(policy.wayland, wgpu_backend, drm_sysfs) {
+        // wgpu-hal's Wayland GLES path uses EGL_SINGLE_BUFFER, resizes via
+        // wl_egl_window_resize without recreating the EGLSurface, and presents
+        // with a Y-flipped glBlitFramebuffer onto framebuffer 0. Under Mesa's
+        // SVGA3D (vmwgfx) OpenGL driver in VirtualBox/VMware guests, wgpu apps
+        // that prefer non-CPU adapters over software Vulkan pick SVGA3D GL and
+        // stay deformed after interactive resize. Steering wgpu to Vulkan uses
+        // the Flatpak runtime's llvmpipe Vulkan ICD while leaving SVGA3D 3D
+        // acceleration intact for Chromium, GTK4 and other non-wgpu apps.
+        command.arg("--env=WGPU_BACKEND=vulkan");
+    }
+    command.arg(id.as_str());
     if id.as_str() == "com.visualstudio.code" {
         // This export launches Code through its CLI, which otherwise exits
         // after spawning the GUI. Flatpak's --die-with-parent and the network
@@ -2259,6 +2300,85 @@ mod tests {
                     .any(|argument| argument == "--die-with-parent")
             );
         }
+    }
+
+    #[test]
+    fn flatpak_command_prefers_wgpu_vulkan_on_vmwgfx_unless_overridden() {
+        use std::os::unix::fs::symlink;
+
+        let vmwgfx_dir = policy_test_dir("flatpak-vmwgfx");
+        fs::create_dir_all(vmwgfx_dir.join("card0/device")).unwrap();
+        symlink(
+            "../../../bus/pci/drivers/vmwgfx",
+            vmwgfx_dir.join("card0/device/driver"),
+        )
+        .unwrap();
+
+        let amd_dir = policy_test_dir("flatpak-amdgpu");
+        fs::create_dir_all(amd_dir.join("card0/device")).unwrap();
+        symlink(
+            "../../../bus/pci/drivers/amdgpu",
+            amd_dir.join("card0/device/driver"),
+        )
+        .unwrap();
+
+        let id = AppId::parse("ai.storyteller.artcraft-launcher").unwrap();
+        let command = build_flatpak_command_with_drm(
+            &id,
+            &AppPolicy::default(),
+            &[],
+            None,
+            FlatpakTarget::default(),
+            false,
+            None,
+            &vmwgfx_dir,
+        );
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let env_pos = args
+            .iter()
+            .position(|arg| arg == "--env=WGPU_BACKEND=vulkan")
+            .expect("vmwgfx Wayland Flatpak must pass --env=WGPU_BACKEND=vulkan");
+        let id_pos = args
+            .iter()
+            .position(|arg| arg == id.as_str())
+            .expect("app id must appear in flatpak run args");
+        assert!(
+            env_pos < id_pos,
+            "--env=WGPU_BACKEND=vulkan must be a flatpak run option before the app id"
+        );
+
+        // Explicit caller override, non-Wayland policy, and non-vmwgfx DRM must not inject it.
+        for (wayland, override_env, drm_dir) in [
+            (true, Some(OsStr::new("gl")), &vmwgfx_dir),
+            (false, None, &vmwgfx_dir),
+            (true, None, &amd_dir),
+        ] {
+            let policy = AppPolicy {
+                wayland,
+                ..AppPolicy::default()
+            };
+            let command = build_flatpak_command_with_drm(
+                &id,
+                &policy,
+                &[],
+                None,
+                FlatpakTarget::default(),
+                false,
+                override_env,
+                drm_dir,
+            );
+            assert!(
+                !command
+                    .get_args()
+                    .any(|arg| arg == "--env=WGPU_BACKEND=vulkan")
+            );
+        }
+
+        fs::remove_dir_all(&vmwgfx_dir).unwrap();
+        fs::remove_dir_all(&amd_dir).unwrap();
     }
 
     const TEST_SEED: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
