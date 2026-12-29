@@ -141,12 +141,18 @@ struct SharedPanelState {
     visible: bool,
     kimpanel_enabled: bool,
     current_im: String,
+    /// True only when a non-English IME engine (e.g. Rime/Pinyin/Shuangpin)
+    /// is active in Fcitx5; false when the plain English keyboard (`keyboard-us`
+    /// or Fcitx5 inactive `State == 1`) is active so clicking an input box in
+    /// English mode never pops up the floating capsule.
+    ime_engine_active: bool,
     chinese_active: bool,
     punct_chinese: bool,
     traditional: bool,
     capsule_hovered: Option<HitTarget>,
     capsule_dirty: bool,
     input_focused: bool,
+    sync_requested: bool,
     spot_rect: Option<CursorRect>,
     dirty: bool,
     pending_actions: Vec<PanelAction>,
@@ -161,12 +167,14 @@ impl Default for SharedPanelState {
             visible: false,
             kimpanel_enabled: false,
             current_im: "rime".to_string(),
+            ime_engine_active: true,
             chinese_active: true,
             punct_chinese: true,
             traditional: false,
             capsule_hovered: None,
             capsule_dirty: true,
             input_focused: false,
+            sync_requested: false,
             spot_rect: None,
             dirty: false,
             pending_actions: Vec::new(),
@@ -233,6 +241,51 @@ fn is_english_im_id(im: &str) -> bool {
         || matches!(lower.as_str(), "en" | "us" | "english")
 }
 
+fn should_show_capsule(
+    has_focused_app: bool,
+    sensitive: bool,
+    cursor_active: bool,
+    kimpanel_enabled: bool,
+    visible: bool,
+    ime_engine_active: bool,
+) -> bool {
+    has_focused_app
+        && !sensitive
+        && ime_engine_active
+        && (cursor_active || kimpanel_enabled || visible)
+}
+
+fn apply_fcitx_controller_state(
+    st: &mut SharedPanelState,
+    current_im: String,
+    state_code: i32,
+) -> bool {
+    let engine_active = state_code != 1 && !is_english_im_id(&current_im);
+    let im_changed = st.current_im != current_im;
+    let engine_changed = st.ime_engine_active != engine_active;
+    let mut changed = false;
+    if im_changed {
+        st.current_im = current_im;
+        changed = true;
+    }
+    if engine_changed {
+        st.ime_engine_active = engine_active;
+        changed = true;
+    }
+    // When switching to/from English (`keyboard-us` or inactive state 1), or
+    // switching engines, align `chinese_active` with the engine state. When
+    // staying inside an active engine (e.g. Rime Shift-ASCII submode), preserve
+    // the finer-grained `/Fcitx/im` kimpanel property state.
+    if (!engine_active || im_changed || engine_changed) && st.chinese_active != engine_active {
+        st.chinese_active = engine_active;
+        changed = true;
+    }
+    if changed {
+        st.capsule_dirty = true;
+    }
+    changed
+}
+
 /// Parse one kimpanel property string (`key:label:icon:tip:hint`) and update
 /// shared capsule/status fields. Returns true when any field changed.
 fn apply_kimpanel_property(st: &mut SharedPanelState, prop: &str) -> bool {
@@ -247,9 +300,22 @@ fn apply_kimpanel_property(st: &mut SharedPanelState, prop: &str) -> bool {
             st.dirty = true;
             changed = true;
         }
-        let next_chinese = !(icon.contains("keyboard") || is_english_im_id(label));
+        let is_keyboard_icon = icon.contains("keyboard");
+        let is_english_label = is_english_im_id(label);
+        let next_chinese = !(is_keyboard_icon || is_english_label);
         if st.chinese_active != next_chinese {
             st.chinese_active = next_chinese;
+            changed = true;
+        }
+        let next_engine_active = if is_keyboard_icon {
+            false
+        } else if !is_english_label {
+            true
+        } else {
+            !is_english_im_id(&st.current_im)
+        };
+        if st.ime_engine_active != next_engine_active {
+            st.ime_engine_active = next_engine_active;
             changed = true;
         }
     } else if key.contains("punctuation") {
@@ -568,23 +634,8 @@ fn sync_from_fcitx_controller(
         return;
     };
     let state_code = proxy.call::<_, _, i32>("State", &()).unwrap_or(2);
-    let chinese = if state_code == 1 {
-        false
-    } else {
-        !is_english_im_id(&current_im)
-    };
     let to_publish = if let Ok(mut st) = shared.lock() {
-        let mut changed = false;
-        if st.current_im != current_im {
-            st.current_im = current_im;
-            changed = true;
-        }
-        if st.chinese_active != chinese {
-            st.chinese_active = chinese;
-            changed = true;
-        }
-        if changed {
-            st.capsule_dirty = true;
+        if apply_fcitx_controller_state(&mut st, current_im, state_code) {
             Some(runtime_status_from_shared(&st))
         } else {
             None
@@ -960,6 +1011,9 @@ impl WaylandPanelApp {
             let status_to_write = if let Ok(mut guard) = self.shared.lock() {
                 let focus_changed = guard.input_focused != focused;
                 guard.input_focused = focused;
+                if focus_changed {
+                    guard.sync_requested = true;
+                }
                 if clear_session {
                     guard.clear_active_session();
                 }
@@ -989,6 +1043,7 @@ impl WaylandPanelApp {
             kimpanel_enabled,
             state,
             spot_rect,
+            ime_engine_active,
             chinese_active,
             punct_chinese,
             traditional,
@@ -1011,6 +1066,7 @@ impl WaylandPanelApp {
                 guard.kimpanel_enabled,
                 guard.candidate.clone(),
                 guard.spot_rect,
+                guard.ime_engine_active,
                 guard.chinese_active,
                 guard.punct_chinese,
                 guard.traditional,
@@ -1138,9 +1194,17 @@ impl WaylandPanelApp {
         }
 
         // 2. Floating status capsule (aurora-ime-capsule): visible ONLY when a
-        // non-sensitive text input is focused.
-        let show_capsule =
-            has_focused_app && !sensitive && (cursor_active || kimpanel_enabled || visible);
+        // non-sensitive text input is focused AND a non-English IME engine
+        // (Pinyin/Rime) is active. Plain English (`keyboard-us`) hides it so
+        // users do not mistake English mode for active Pinyin.
+        let show_capsule = should_show_capsule(
+            has_focused_app,
+            sensitive,
+            cursor_active,
+            kimpanel_enabled,
+            visible,
+            ime_engine_active,
+        );
         if capsule_dirty || panel_dirty || !show_capsule {
             if !show_capsule {
                 self.hide_capsule();
@@ -1538,9 +1602,12 @@ fn run_live_daemon() -> Result<()> {
 
             let mut last_controller_sync = Instant::now() - Duration::from_secs(1);
             while !dbus_exit.load(Ordering::SeqCst) {
-                let actions: Vec<PanelAction> = dbus_shared
+                let (actions, sync_requested) = dbus_shared
                     .lock()
-                    .map(|mut st| std::mem::take(&mut st.pending_actions))
+                    .map(|mut st| {
+                        let requested = std::mem::take(&mut st.sync_requested);
+                        (std::mem::take(&mut st.pending_actions), requested)
+                    })
                     .unwrap_or_default();
                 let had_actions = !actions.is_empty();
                 if had_actions
@@ -1581,6 +1648,9 @@ fn run_live_daemon() -> Result<()> {
                                 }
                                 if let Ok(mut st) = dbus_shared.lock() {
                                     st.chinese_active = !st.chinese_active;
+                                    if toggled {
+                                        st.ime_engine_active = st.chinese_active;
+                                    }
                                     st.capsule_dirty = true;
                                     let status = runtime_status_from_shared(&st);
                                     drop(st);
@@ -1644,7 +1714,10 @@ fn run_live_daemon() -> Result<()> {
                         }
                     }
                 }
-                if had_actions || last_controller_sync.elapsed() >= Duration::from_millis(250) {
+                if had_actions
+                    || sync_requested
+                    || last_controller_sync.elapsed() >= Duration::from_millis(250)
+                {
                     last_controller_sync = Instant::now();
                     sync_from_fcitx_controller(&conn, &dbus_shared);
                 }
@@ -1932,5 +2005,64 @@ mod tests {
         assert!(st.candidate.preedit.is_empty());
         assert!(st.dirty);
         assert!(st.capsule_dirty);
+    }
+
+    #[test]
+    fn capsule_shows_only_when_non_english_ime_is_active_and_focused() {
+        // Plain English (`keyboard-us`) must never show the floating capsule
+        // even when a text input is focused.
+        assert!(!should_show_capsule(true, false, true, false, false, false));
+        assert!(!should_show_capsule(true, false, true, true, false, false));
+        // Password / unfocused states stay hidden even when Pinyin is active.
+        assert!(!should_show_capsule(true, true, true, true, true, true));
+        assert!(!should_show_capsule(false, false, true, true, true, true));
+        assert!(!should_show_capsule(true, false, false, false, false, true));
+        // Active Pinyin/Rime with a focused text input shows the capsule.
+        assert!(should_show_capsule(true, false, true, false, false, true));
+        assert!(should_show_capsule(true, false, false, true, false, true));
+    }
+
+    #[test]
+    fn fcitx_and_kimpanel_updates_distinguish_keyboard_us_from_rime_submodes() {
+        let mut st = SharedPanelState::default();
+
+        // Fcitx5 inactive / keyboard-us disables the engine and hides capsule.
+        assert!(apply_fcitx_controller_state(
+            &mut st,
+            "keyboard-us".into(),
+            1
+        ));
+        assert!(!st.ime_engine_active);
+        assert!(!st.chinese_active);
+
+        // Ctrl+Space activates Rime: engine and Chinese mode become active.
+        assert!(apply_fcitx_controller_state(&mut st, "rime".into(), 2));
+        assert!(st.ime_engine_active);
+        assert!(st.chinese_active);
+
+        // Shift inside Rime switches to ASCII submode (`icon` is rime, not
+        // keyboard): `chinese_active` flips to false while Rime stays active so
+        // Shift can switch back to Chinese.
+        assert!(apply_kimpanel_property(
+            &mut st,
+            "/Fcitx/im:En:fcitx-rime:Rime:"
+        ));
+        assert!(st.ime_engine_active);
+        assert!(!st.chinese_active);
+
+        // Periodic controller poll with unchanged active Rime preserves Shift
+        // ASCII state instead of clobbering it.
+        assert!(!apply_fcitx_controller_state(&mut st, "rime".into(), 2));
+        assert!(st.ime_engine_active);
+        assert!(!st.chinese_active);
+
+        // Switching back to English keyboard (`input-keyboard` icon) hides the
+        // capsule immediately without waiting for the controller poll.
+        assert!(apply_kimpanel_property(
+            &mut st,
+            "/Fcitx/im:英语（美国）:input-keyboard:English (US):"
+        ));
+        assert!(!st.ime_engine_active);
+        assert!(!st.chinese_active);
     }
 }
