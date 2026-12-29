@@ -392,7 +392,6 @@ pub struct DockLayout {
     pub edge: DockPosition,
     pub ratio: f32,
     pub width: i32,
-    pub avatar: Region,
     pub pill: Region,
     pub orb: Region,
     pub orb_icon: Region,
@@ -422,7 +421,7 @@ impl DockLayout {
     }
 }
 
-// dock-v2.css .dock, .dock-bottom, .side-sep and prototype.html .ava.
+// dock-v2.css .dock, .dock-bottom and .side-sep.
 // Reserve complete slots for the scrolling app group so keyboard and pointer
 // navigation never land on a partially visible app.
 pub fn dock_for_output(
@@ -440,7 +439,8 @@ pub fn dock_for_output(
     let side = CELL as f32 * r;
     let gap = DOCK_GAP as f32 * r;
     let n = 1 + usize::from(settings);
-    let fixed = 2. + 18. * r + side + 6. + 3. * gap + 2. + n as f32 * (side - 4. + 4. * r) + 29.;
+    let group_len = n as f32 * (side - 4.) + n.saturating_sub(1) as f32 * (4. * r);
+    let fixed = 2. + 18. * r + side + 6. + 3. * gap + 2. + group_len;
     let count = apps.min(((limit as f32 - fixed) / (side + gap)).floor() as usize);
     let length = (fixed + count as f32 * (side + gap)).round() as i32;
     let (pw, ph) = if horizontal {
@@ -490,8 +490,7 @@ pub fn dock_for_output(
     let group = axis()
         .gap(4. * r)
         .flex_shrink(0.)
-        .children((0..n).map(|i| app(i + count, true)))
-        .child(before(E::box_().name("avatar").size(26., 26.), 3.));
+        .children((0..n).map(|i| app(i + count, true)));
     let pad = 9. * r + 1.;
     let pill = axis()
         .size(pw as f32, ph as f32)
@@ -527,7 +526,6 @@ pub fn dock_for_output(
         pill: rect("pill"),
         orb: rect("orb"),
         orb_icon: rect("orb.icon"),
-        avatar: rect("avatar"),
         separators: [rect("first"), rect("last")],
         apps: (0..count).map(cell).collect(),
         bottom: (count..count + n).map(cell).collect(),
@@ -841,16 +839,16 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_ends_after_the_avatar_with_all_six_apps() {
+    fn the_dock_ends_after_the_bottom_group_with_all_six_apps() {
         let layout = dock_layout(6, true);
-        assert_eq!(layout.height, 516);
-        assert_eq!(layout.pill.height, 516.0);
+        assert_eq!(layout.height, 483);
+        assert_eq!(layout.pill.height, 483.0);
     }
 
     #[test]
     fn the_dock_shrinks_when_an_app_is_not_installed() {
         let four = dock_layout(4, true);
-        assert_eq!(four.height, 516 - 2 * (CELL + DOCK_GAP));
+        assert_eq!(four.height, 483 - 2 * (CELL + DOCK_GAP));
         // Every cell still sits inside the pill.
         for cell in four.apps.iter().chain(four.bottom.iter()) {
             assert!(
@@ -860,8 +858,8 @@ mod tests {
             );
         }
         assert!(four.bottom.len() == 2);
-        let avatar = four.avatar;
-        assert_eq!(four.height as f64 - avatar.y - avatar.height, 10.0);
+        let trash = four.bottom.last().unwrap().region;
+        assert_eq!(four.height as f64 - trash.y - trash.height, 10.0);
     }
 
     #[test]

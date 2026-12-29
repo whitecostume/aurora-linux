@@ -214,8 +214,6 @@ pub(super) struct XdgWindow {
     pub render_visible: bool,
     pub minimized: bool,
     pub minimizing: bool,
-    pub closing: bool,
-    pub close_sent: bool,
 
     /// Control under the pointer. Hover is a per-window property so the
     /// cached window texture and the direct path draw the same state.
@@ -250,8 +248,6 @@ impl XdgWindow {
             render_visible: true,
             minimized: false,
             minimizing: false,
-            closing: false,
-            close_sent: false,
             hovered_control: None,
             control_fades: [HoverFade::default(); 4],
             restore_sent: false,
@@ -262,10 +258,10 @@ impl XdgWindow {
         self.opacity.position().clamp(0.0, 1.0) * self.dock.alpha()
     }
 
-    // Normal geometry springs track the configured content. The map/close
+    // Normal geometry springs track the configured content. The map
     // transform affects only the destination, never a client configure.
     pub fn appearance(&self) -> aurora_motion::Transform2D {
-        aurora_motion::Transform2D::window(self.scale.position(), self.closing)
+        aurora_motion::Transform2D::window(self.scale.position(), false)
     }
 
     pub fn visual_position(&self) -> Point<i32, Logical> {
@@ -540,7 +536,7 @@ impl ManagedWindow {
     }
     pub fn listed(&self) -> bool {
         match self {
-            Self::Xdg(w) => w.mapped && !w.closing,
+            Self::Xdg(w) => w.mapped,
             Self::X11(w) => w.x11.is_mapped(),
         }
     }

@@ -323,6 +323,7 @@ fn main() -> Result<()> {
         app_menu: None,
         dock_windows: None,
         dock_hover_at: None,
+        dock_drag: None,
         fullscreen_outputs: BTreeMap::new(),
         maximized_outputs: Vec::new(),
         dock_edge: None,
@@ -964,6 +965,7 @@ struct Shell {
     app_menu: Option<AppMenu>,
     dock_windows: Option<dock_windows::DockWindows>,
     dock_hover_at: Option<(Instant, wl_output::WlOutput, DockAction, Region)>,
+    dock_drag: Option<dock_state::DockDrag>,
 
     /// Connector names also identify the Wayland layer surfaces. A detached
     /// output must not close the capsule on a surviving output that takes its index.

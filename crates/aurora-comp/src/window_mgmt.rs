@@ -445,6 +445,24 @@ impl XdgShellHandler for App {
         if was_focused {
             self.focus_workspace(output);
         }
+        if self.pointer.is_grabbed()
+            && self
+                .pointer
+                .grab_start_data()
+                .and_then(|start| start.focus.as_ref().map(|(s, _)| s.id()))
+                == Some(id)
+        {
+            let serial = self.next_serial();
+            self.pointer.clone().unset_grab(self, serial, self.now_ms());
+        }
+        if !self.locked
+            && !self.overview
+            && !self.dnd_active
+            && self.grab.is_none()
+            && self.switcher.is_none()
+        {
+            self.update_pointer_focus(self.pointer_location, self.now_ms());
+        }
         self.session.flush();
     }
 }
@@ -1054,7 +1072,7 @@ impl App {
                         .windows
                         .iter()
                         .filter_map(ManagedWindow::as_xdg)
-                        .any(|window| window.mapped && !window.closing && window.app_id == *app_id)
+                        .any(|window| window.mapped && window.app_id == *app_id)
                 })
                 .and_then(|app_id| self.session.lookup(app_id))
                 .map(|saved| {
@@ -2414,16 +2432,6 @@ impl App {
             window.motion.step(dt);
             window.chrome.step(dt);
 
-            if window.closing
-                && !window.close_sent
-                && window.scale.is_settled()
-                && window.opacity.is_settled()
-                && window.slide.is_settled()
-            {
-                window.toplevel.send_close();
-                window.close_sent = true;
-            }
-
             if window.minimizing && !window.minimized && window.dock.progress.is_settled() {
                 window.minimizing = false;
                 window.minimized = true;
@@ -2448,28 +2456,19 @@ impl App {
     }
 
     pub(super) fn begin_close(&mut self, index: usize) {
-        let window = self.windows[index].xdg_mut();
-        if window.closing {
-            return;
-        }
-        window.closing = true;
-        self.shell_dirty = true;
-        if self.settings.reduce_motion {
-            window.scale.snap_to(0.0);
-            window.opacity.snap_to(0.0);
-            window.slide.snap_to(0.0);
-        } else {
-            window.scale.set_target(0.0);
-            window.opacity.set_target(0.0);
-            window.slide.set_target(0.0);
-        }
+        // Ask the client to close first without hiding or de-listing the
+        // window. Clients with unsaved changes (such as aurora-editor) may
+        // keep the window open to show a confirmation modal; once the client
+        // actually closes, `toplevel_destroyed` plays the `ClosingWindow`
+        // fade-out from the cached window texture.
+        self.windows[index].request_close();
     }
 
     pub(super) fn begin_minimize(&mut self, index: usize) {
         let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         {
             let window = self.windows[index].xdg_mut();
-            if window.minimized || window.minimizing || window.closing {
+            if window.minimized || window.minimizing {
                 return;
             }
             window

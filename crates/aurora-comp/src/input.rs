@@ -1414,6 +1414,13 @@ impl App {
             }
             if let Some((surface, _, _)) = &layer_under_pointer {
                 let focus = self.update_pointer_focus(location, time);
+                // Any left press on a layer surface installs the Wayland
+                // implicit pointer grab so narrow controls (Dock app reorder
+                // drags, drawer sliders) keep tracking pointer motion even if
+                // the cursor drifts slightly outside the layer bounds.
+                if button == BTN_LEFT {
+                    pressed_focus = focus;
+                }
                 if (button == BTN_LEFT || button == 0x111)
                     && self.layers.iter().any(|l| {
                         l.surface.wl_surface() == surface
@@ -1429,9 +1436,6 @@ impl App {
                         .clone()
                         .set_focus(self, Some(surface.clone()), serial);
                     self.layer_keyboard_focus = Some(surface.clone());
-                    if button == BTN_LEFT {
-                        pressed_focus = focus;
-                    }
                 }
             }
         }

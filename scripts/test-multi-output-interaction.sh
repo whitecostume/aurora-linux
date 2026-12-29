@@ -245,13 +245,13 @@ dock_boundary() {
     capture "secondary-dock-inside-$2"
 }
 dock_boundary 203 204
-dock_boundary 822 821
+dock_boundary 789 788
 
 # Removing the six pins leaves just the two running apps and Settings. The
 # bottom boundary moves up by six 51 px rows while the window stays maximized.
 settings true 2 true false '["org.aurora.Settings"]'
 sleep .45
-dock_boundary 516 515
+dock_boundary 483 482
 settings true 2 true false
 move 2220 580
 sleep .45
@@ -268,7 +268,7 @@ for variant in dark light blue violet amber reduce-transparency; do
     esac
     sleep .45
     capture "secondary-dock-hidden-$variant"
-    move 1441 821
+    move 1441 788
     sleep .85
     capture "secondary-dock-revealed-$variant"
     move 2220 580
@@ -440,14 +440,14 @@ assert crop(hidden, *primary) == crop(revealed, *primary), "primary Dock changed
 assert crop(hidden, *dock) == crop("secondary-dock-before-dwell", *dock), "secondary Dock revealed immediately"
 assert crop(hidden, *dock) != crop(revealed, *dock), "left-edge dwell did not reveal the Dock"
 assert crop(hidden, *dock) == crop("secondary-dock-hidden-again", *dock), "secondary Dock stayed visible"
-for outside, inside in ((203, 204), (822, 821), (516, 515)):
+for outside, inside in ((203, 204), (789, 788), (483, 482)):
     assert crop(hidden, *dock) == crop(f"secondary-dock-outside-{outside}", *dock), f"Dock revealed outside its height at y={outside}"
     assert crop(hidden, *dock) != crop(f"secondary-dock-inside-{inside}", *dock), f"Dock stayed hidden within its height at y={inside}"
 for variant in ("dark", "light", "blue", "violet", "amber", "reduce-transparency"):
     before = f"secondary-dock-hidden-{variant}"
     after = f"secondary-dock-revealed-{variant}"
     assert crop(before, *dock) != crop(after, *dock), f"{variant}: bottom-edge dwell did not reveal the Dock"
-    for y in (203, 822):
+    for y in (203, 789):
         assert crop(before, 1485, y) == crop(after, 1485, y), f"{variant}: Dock extends outside its height at y={y}"
 # prototype.html .c-topbar and .ws-chip.on::before. Four original ribbon
 # slots, each with a 4px dot only for that output's selected workspace.

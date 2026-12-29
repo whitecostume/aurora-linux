@@ -1,5 +1,85 @@
 use super::*;
 
+/// Pointer travel (logical px) before a left-button press on a Dock app turns
+/// into a drag-to-reorder gesture instead of a click.
+pub(super) const DOCK_DRAG_THRESHOLD: f64 = 6.0;
+
+/// Active or pending drag-to-reorder gesture on a Dock app icon.
+pub(super) struct DockDrag {
+    pub(super) dock_index: usize,
+    pub(super) app_id: String,
+    pub(super) original_order: Vec<String>,
+    pub(super) original_index: usize,
+    pub(super) current_index: usize,
+    pub(super) cell: Region,
+    pub(super) start: (f64, f64),
+    pub(super) pointer: (f64, f64),
+    /// Pointer offset from the grabbed cell's centre along the Dock axis so the
+    /// lifted icon never jumps under the cursor when dragging begins.
+    pub(super) axis_offset: f64,
+    pub(super) active: bool,
+}
+
+/// Map a Dock surface-local pointer position to the nearest visible app slot.
+pub(super) fn dock_drag_slot(layout: &chrome::DockLayout, x: f64, y: f64) -> Option<usize> {
+    if layout.apps.is_empty() {
+        return None;
+    }
+    let horizontal = layout.edge == aurora_common::settings::DockPosition::Bottom;
+    let coord = if horizontal { x } else { y };
+    layout
+        .apps
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let ca = if horizontal {
+                a.region.rect().center_x()
+            } else {
+                a.region.rect().center_y()
+            };
+            let cb = if horizontal {
+                b.region.rect().center_x()
+            } else {
+                b.region.rect().center_y()
+            };
+            (coord - ca)
+                .abs()
+                .partial_cmp(&(coord - cb).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(slot, _)| slot)
+}
+
+/// Reorder persisted `dock_pins` to match the user's dragged `dock_apps` order.
+///
+/// Preserves `org.aurora.Settings` (which lives in the bottom group) and any
+/// temporarily hidden entries (such as uninstalled Steam games). If the dragged
+/// app was previously an unpinned running app, pinning it at its new slot keeps
+/// the chosen position from snapping back on the next window snapshot.
+pub(super) fn reorder_dock_pins(
+    existing_pins: &[String],
+    dock_apps: &[String],
+    dragged_id: &str,
+) -> Vec<String> {
+    let mut visible: Vec<String> = dock_apps
+        .iter()
+        .filter(|id| {
+            existing_pins
+                .iter()
+                .any(|pin| pin.eq_ignore_ascii_case(id))
+                || id.eq_ignore_ascii_case(dragged_id)
+        })
+        .cloned()
+        .collect();
+    for (orig_idx, pin) in existing_pins.iter().enumerate() {
+        if !visible.iter().any(|id| id.eq_ignore_ascii_case(pin)) {
+            let insert_at = orig_idx.min(visible.len());
+            visible.insert(insert_at, pin.clone());
+        }
+    }
+    visible
+}
+
 /// A click on the Dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DockAction {
@@ -237,6 +317,9 @@ impl Shell {
     }
 
     pub(super) fn refresh_dock(&mut self) -> Result<()> {
+        if self.dock_drag.as_ref().is_some_and(|drag| drag.active) {
+            return Ok(());
+        }
         let mut apps = Self::dock_pins(&self.settings);
         // A removed game must disappear immediately, but keep the preference
         // so reinstalling it restores the pin at the same position.
@@ -675,6 +758,142 @@ impl Shell {
         });
     }
 
+    pub(super) fn begin_dock_drag(
+        &mut self,
+        dock_index: usize,
+        app_index: usize,
+        cell: Region,
+        pos: (f64, f64),
+    ) -> bool {
+        let Some(app_id) = self.dock_apps.get(app_index).cloned() else {
+            return false;
+        };
+        let horizontal =
+            self.docks[dock_index].layout.edge == aurora_common::settings::DockPosition::Bottom;
+        let center = if horizontal {
+            cell.rect().center_x()
+        } else {
+            cell.rect().center_y()
+        };
+        let coord = if horizontal { pos.0 } else { pos.1 };
+        self.dock_drag = Some(DockDrag {
+            dock_index,
+            app_id,
+            original_order: self.dock_apps.clone(),
+            original_index: app_index,
+            current_index: app_index,
+            cell,
+            start: pos,
+            pointer: pos,
+            axis_offset: coord - center,
+            active: false,
+        });
+        true
+    }
+
+    /// Update an in-flight or pending Dock app drag. Returns `true` when the
+    /// motion belongs to an active drag and should suppress normal hover logic.
+    pub(super) fn update_dock_drag(&mut self, dock_index: usize, pos: (f64, f64)) -> bool {
+        let Some(drag) = self.dock_drag.as_mut() else {
+            return false;
+        };
+        if drag.dock_index != dock_index {
+            return false;
+        }
+        drag.pointer = pos;
+        let started_now = !drag.active
+            && (pos.0 - drag.start.0).hypot(pos.1 - drag.start.1) >= DOCK_DRAG_THRESHOLD;
+        if started_now {
+            drag.active = true;
+        }
+        if !drag.active {
+            return false;
+        }
+        if started_now {
+            self.close_dock_windows();
+            self.dock_hover_at = None;
+            let reduce = self.settings.reduce_motion;
+            self.docks[dock_index].motion.target(None, true, reduce);
+            self.docks[dock_index].hover = None;
+        }
+        let Some(drag) = self.dock_drag.as_mut() else {
+            return true;
+        };
+        let layout = &self.docks[dock_index].layout;
+        if let Some(slot) = dock_drag_slot(layout, pos.0, pos.1) {
+            let visible_count = layout.apps.len();
+            let total = self.dock_apps.len();
+            if total > visible_count {
+                if slot == 0 && self.docks[dock_index].offset > 0 {
+                    self.docks[dock_index].offset -= 1;
+                } else if slot + 1 == visible_count
+                    && self.docks[dock_index].offset + visible_count < total
+                {
+                    self.docks[dock_index].offset += 1;
+                }
+            }
+            let target_index = (self.docks[dock_index].offset + slot).min(total.saturating_sub(1));
+            if target_index != drag.current_index && drag.current_index < self.dock_apps.len() {
+                let moved = self.dock_apps.remove(drag.current_index);
+                self.dock_apps.insert(target_index, moved);
+                drag.current_index = target_index;
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Finish a pending or active Dock app drag on left-button release.
+    pub(super) fn finish_dock_drag(&mut self, qh: &QueueHandle<Self>) {
+        let Some(drag) = self.dock_drag.take() else {
+            return;
+        };
+        if drag.active {
+            if drag.current_index != drag.original_index {
+                let reordered = self.dock_apps.clone();
+                let dragged_id = drag.app_id.clone();
+                self.edit_settings(|settings| {
+                    let existing = Self::dock_pins(settings);
+                    settings.dock_pins =
+                        Some(reorder_dock_pins(&existing, &reordered, &dragged_id));
+                });
+                eprintln!(
+                    "dock reordered {} from {} to {}",
+                    drag.app_id, drag.original_index, drag.current_index
+                );
+            }
+            if let Err(err) = self.refresh_dock() {
+                eprintln!("dock refresh after reorder failed: {err:?}");
+            }
+            self.publish_dock_targets();
+            self.dirty = true;
+        } else if drag.dock_index < self.docks.len()
+            && let Err(err) = self.dock_press(
+                drag.dock_index,
+                DockAction::App(drag.original_index),
+                drag.cell,
+                0x110,
+                qh,
+            )
+        {
+            eprintln!("Dock panel: {err:?}");
+        }
+    }
+
+    /// Cancel an active or pending Dock app drag and restore the original order.
+    pub(super) fn cancel_dock_drag(&mut self) {
+        let Some(drag) = self.dock_drag.take() else {
+            return;
+        };
+        if drag.active {
+            self.dock_apps = drag.original_order;
+            if let Err(err) = self.refresh_dock() {
+                eprintln!("dock refresh after cancel failed: {err:?}");
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Run a Dock click.
     pub(super) fn activate_dock(
         &mut self,
@@ -724,5 +943,87 @@ impl Shell {
                 self.launch_files(true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn reorder_dock_pins_moves_pinned_apps_and_keeps_settings_and_hidden_entries() {
+        let existing = vec![
+            "org.aurora.Files".into(),
+            "org.aurora.Terminal".into(),
+            "steam_440".into(),
+            "org.aurora.Editor".into(),
+            "org.aurora.Settings".into(),
+        ];
+        let dock_apps = vec![
+            "org.aurora.Editor".into(),
+            "org.aurora.Files".into(),
+            "org.aurora.Terminal".into(),
+        ];
+        let next = reorder_dock_pins(&existing, &dock_apps, "org.aurora.Editor");
+        assert_eq!(
+            next,
+            vec![
+                "org.aurora.Editor",
+                "org.aurora.Files",
+                "steam_440",
+                "org.aurora.Terminal",
+                "org.aurora.Settings",
+            ]
+        );
+    }
+
+    #[test]
+    fn reorder_dock_pins_pins_reordered_unpinned_running_app() {
+        let existing = vec![
+            "org.aurora.Files".into(),
+            "org.aurora.Editor".into(),
+            "org.aurora.Settings".into(),
+        ];
+        let dock_apps = vec![
+            "org.aurora.Files".into(),
+            "org.example.Runner".into(),
+            "org.aurora.Editor".into(),
+        ];
+        let next = reorder_dock_pins(&existing, &dock_apps, "org.example.Runner");
+        assert_eq!(
+            next,
+            vec![
+                "org.aurora.Files",
+                "org.example.Runner",
+                "org.aurora.Editor",
+                "org.aurora.Settings",
+            ]
+        );
+    }
+
+    #[test]
+    fn dock_drag_slot_tracks_vertical_and_horizontal_rails() {
+        let left = chrome::dock_layout(4, true);
+        for (idx, cell) in left.apps.iter().enumerate() {
+            let r = cell.region.rect();
+            assert_eq!(dock_drag_slot(&left, r.center_x(), r.center_y()), Some(idx));
+        }
+        assert_eq!(dock_drag_slot(&left, 30.0, 0.0), Some(0));
+        assert_eq!(dock_drag_slot(&left, 30.0, 999.0), Some(3));
+
+        let bottom_prefs = aurora_common::settings::DockSettings {
+            position: aurora_common::settings::DockPosition::Bottom,
+            ..Default::default()
+        };
+        let bottom = chrome::dock_for_output(4, true, (1440, 900), &bottom_prefs);
+        for (idx, cell) in bottom.apps.iter().enumerate() {
+            let r = cell.region.rect();
+            assert_eq!(
+                dock_drag_slot(&bottom, r.center_x(), r.center_y()),
+                Some(idx)
+            );
+        }
+        assert_eq!(dock_drag_slot(&bottom, 0.0, 30.0), Some(0));
+        assert_eq!(dock_drag_slot(&bottom, 999.0, 30.0), Some(3));
     }
 }

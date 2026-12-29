@@ -219,7 +219,8 @@ impl App {
             .map(|o| (o.scale * 120.0).round().clamp(60.0, 480.0) as u32)
             .unwrap_or(120);
 
-        let cursor = if sensitive {
+        let has_focus = focused_app_id.is_some();
+        let cursor = if sensitive || !has_focus {
             None
         } else {
             self.ime.committed_cursor.as_ref().map(|(_, r)| ImeRect {
@@ -230,7 +231,8 @@ impl App {
             })
         };
 
-        let active = !sensitive && (self.ime.committed_enabled.is_some() || cursor.is_some());
+        let active =
+            !sensitive && has_focus && (self.ime.committed_enabled.is_some() || cursor.is_some());
 
         ImeCursorSnapshot {
             cursor,

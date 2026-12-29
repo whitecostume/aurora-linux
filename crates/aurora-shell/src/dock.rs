@@ -482,7 +482,22 @@ impl Shell {
             root.children.push(sep);
         }
 
-        // Pinned applications.
+        // Pinned and running applications.
+        let active_drag = self
+            .dock_drag
+            .as_ref()
+            .filter(|drag| drag.active && drag.dock_index == dock_index)
+            .map(|drag| (drag.current_index, drag.pointer, drag.axis_offset));
+        let mut dragged_overlay: Option<(
+            chrome::DockCell,
+            Option<IconImage>,
+            String,
+            bool,
+            bool,
+            bool,
+            CellMotion,
+            usize,
+        )> = None;
         for (slot, cell) in layout.apps.iter().enumerate() {
             let index = offset + slot;
             let Some(app_id) = self.dock_apps.get(index).cloned() else {
@@ -507,20 +522,66 @@ impl Shell {
                 now,
                 theme.reduce_motion,
             );
-            push_dock_cell(
-                &mut root,
-                &mut ids,
-                cell,
-                icon,
-                &name,
-                running,
-                background,
-                focused,
-                motion,
-                &layout,
-                &theme,
-                format!("dock.app.{index}"),
-            );
+            if let Some((drag_idx, pointer, axis_offset)) = active_drag
+                && drag_idx == index
+            {
+                let mut slot_hint = SceneNode::new(ids.next(), region_rect(cell.region));
+                slot_hint.radius = 12.0 * layout.ratio;
+                slot_hint.fill = Some(Fill::Solid(scale_alpha(theme.accent_soft, 0.45)));
+                slot_hint.stroke = Some(Stroke::new(scale_alpha(theme.accent, 0.55), 1.5));
+                root.children.push(slot_hint);
+
+                let horizontal =
+                    layout.edge == aurora_common::settings::DockPosition::Bottom;
+                let first = layout.apps.first().unwrap().region;
+                let last = layout.apps.last().unwrap().region;
+                let mut floating = cell.clone();
+                if horizontal {
+                    let target_x = (pointer.0 - axis_offset - cell.region.width / 2.0)
+                        .clamp(first.x, last.x);
+                    let dx = target_x - cell.region.x;
+                    floating.region.x += dx;
+                    floating.icon.x += dx;
+                } else {
+                    let target_y = (pointer.1 - axis_offset - cell.region.height / 2.0)
+                        .clamp(first.y, last.y);
+                    let dy = target_y - cell.region.y;
+                    floating.region.y += dy;
+                    floating.icon.y += dy;
+                }
+                dragged_overlay = Some((
+                    floating,
+                    icon,
+                    name,
+                    running,
+                    background,
+                    focused,
+                    CellMotion {
+                        hover: 1.0,
+                        press: 0.0,
+                        drop: 0.65,
+                        drop_active: true,
+                        launch: motion.launch,
+                        launch_bounce: 0.0,
+                    },
+                    index,
+                ));
+            } else {
+                push_dock_cell(
+                    &mut root,
+                    &mut ids,
+                    cell,
+                    icon,
+                    &name,
+                    running,
+                    background,
+                    focused,
+                    motion,
+                    &layout,
+                    &theme,
+                    format!("dock.app.{index}"),
+                );
+            }
             regions.push((cell.region, DockAction::App(index)));
         }
 
@@ -576,33 +637,24 @@ impl Shell {
             regions.push((cell.region, action));
         }
 
-        let mut avatar = SceneNode::new(ids.next(), region_rect(layout.avatar));
-        avatar.radius = 13.;
-        avatar.fill = Some(Fill::LinearGradient {
-            angle_deg: 135.,
-            stops: vec![
-                GradientStop::new(0., [74, 123, 255, 255]),
-                GradientStop::new(1., [34, 197, 138, 255]),
-            ],
-        });
-        let initial = self
-            .user_name()
-            .chars()
-            .next()
-            .unwrap_or('A')
-            .to_uppercase()
-            .to_string();
-        avatar.label = Some(
-            SceneLabel::new(
-                initial,
-                TextStyle::new(10., 13., "Inter").weight(WEIGHT_STRONG),
-            )
-            .color([255; 4])
-            .align(TextAlign::Center)
-            .single_line()
-            .vertical_center(),
-        );
-        root.children.push(avatar);
+        if let Some((floating, icon, name, running, background, focused, motion, index)) =
+            dragged_overlay
+        {
+            push_dock_cell(
+                &mut root,
+                &mut ids,
+                &floating,
+                icon,
+                &name,
+                running,
+                background,
+                focused,
+                motion,
+                &layout,
+                &theme,
+                format!("dock.app.{index}"),
+            );
+        }
         if let Some((cell, _)) = regions.iter().find(|(_, action)| Some(*action) == keyboard) {
             dump_region("dock.focus", *cell);
             push_control_highlight(
@@ -617,7 +669,8 @@ impl Shell {
             );
         }
         // Hover tooltip (`.dock-app::after`) in the transparent strip.
-        if self.app_menu.is_none()
+        if active_drag.is_none()
+            && self.app_menu.is_none()
             && !window_list_open
             && let Some(action) = hover
             && !self

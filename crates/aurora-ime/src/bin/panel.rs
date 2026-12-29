@@ -175,6 +175,46 @@ impl Default for SharedPanelState {
     }
 }
 
+impl SharedPanelState {
+    fn clear_active_session(&mut self) {
+        let was_shown = self.visible
+            || self.kimpanel_enabled
+            || self.preedit_shown
+            || !self.candidate.candidates.is_empty()
+            || !self.candidate.preedit.is_empty();
+        self.visible = false;
+        self.preedit_shown = false;
+        self.kimpanel_enabled = false;
+        self.spot_rect = None;
+        self.candidate.candidates.clear();
+        self.candidate.preedit.clear();
+        self.candidate.preedit_segments.clear();
+        self.candidate.aux_up.clear();
+        self.candidate.hovered = None;
+        self.candidate.context_menu_index = None;
+        self.candidate.show_preedit_fallback = false;
+        if was_shown {
+            self.dirty = true;
+            self.capsule_dirty = true;
+        }
+    }
+}
+
+fn should_clear_ime_session(
+    prev: Option<&ImeCursorSnapshot>,
+    next: &ImeCursorSnapshot,
+) -> bool {
+    if next.sensitive || next.focused_app_id.is_none() {
+        return true;
+    }
+    let Some(prev) = prev else {
+        return false;
+    };
+    let app_changed = prev.focused_app_id.is_some() && prev.focused_app_id != next.focused_app_id;
+    let deactivated = prev.active && !next.active;
+    app_changed || deactivated
+}
+
 #[derive(Clone, Debug)]
 enum PanelAction {
     SelectCandidate(i32),
@@ -910,20 +950,27 @@ impl WaylandPanelApp {
         if settings_changed {
             self.last_settings_mtime = settings_mtime;
         }
-        let cursor_changed = snap != self.last_cursor_snap;
+        let prev_snap = self.last_cursor_snap.clone();
+        let cursor_changed = snap != prev_snap;
         if cursor_changed {
             self.last_cursor_snap = snap.clone();
         }
-        if cursor_changed || settings_changed {
+        let clear_session = snap
+            .as_ref()
+            .is_some_and(|next| should_clear_ime_session(prev_snap.as_ref(), next));
+        if cursor_changed || settings_changed || clear_session {
             let focused = snap.as_ref().is_some_and(|s| s.active && !s.sensitive);
             let status_to_write = if let Ok(mut guard) = self.shared.lock() {
                 let focus_changed = guard.input_focused != focused;
                 guard.input_focused = focused;
+                if clear_session {
+                    guard.clear_active_session();
+                }
                 guard.capsule_dirty = true;
                 if settings_changed && guard.visible {
                     guard.dirty = true;
                 }
-                if focus_changed || settings_changed {
+                if focus_changed || settings_changed || clear_session {
                     Some(runtime_status_from_shared(&guard))
                 } else {
                     None
@@ -989,7 +1036,8 @@ impl WaylandPanelApp {
                 .clone()
                 .or_else(query_compositor_cursor)
         };
-        let (cursor, output, scale_120, sensitive, cursor_active) = match comp_cursor {
+        let (cursor, output, scale_120, sensitive, cursor_active, has_focused_app) = match comp_cursor
+        {
             Some(snap) => {
                 let out = OutputBounds {
                     x: snap.output.x,
@@ -1018,6 +1066,7 @@ impl WaylandPanelApp {
                     snap.scale_120.max(120),
                     snap.sensitive,
                     snap.active,
+                    snap.focused_app_id.is_some(),
                 )
             }
             None => {
@@ -1033,9 +1082,22 @@ impl WaylandPanelApp {
                     width: 2,
                     height: 20,
                 });
-                (cur, out, 120, false, false)
+                (cur, out, 120, false, false, true)
             }
         };
+
+        if !has_focused_app || sensitive {
+            if (visible || kimpanel_enabled)
+                && let Ok(mut guard) = self.shared.lock()
+            {
+                guard.clear_active_session();
+                guard.dirty = false;
+                guard.capsule_dirty = false;
+            }
+            self.hide_surface();
+            self.hide_capsule();
+            return;
+        }
 
         // 1. Candidate panel (aurora-ime-panel)
         if panel_dirty || sensitive {
@@ -1080,7 +1142,8 @@ impl WaylandPanelApp {
 
         // 2. Floating status capsule (aurora-ime-capsule): visible ONLY when a
         // non-sensitive text input is focused.
-        let show_capsule = !sensitive && (cursor_active || kimpanel_enabled || visible);
+        let show_capsule =
+            has_focused_app && !sensitive && (cursor_active || kimpanel_enabled || visible);
         if capsule_dirty || panel_dirty || !show_capsule {
             if !show_capsule {
                 self.hide_capsule();
@@ -1794,4 +1857,83 @@ fn main() -> Result<()> {
     }
 
     run_live_daemon()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aurora_common::ipc::ImeRect;
+
+    fn snap(app: Option<&str>, active: bool, sensitive: bool) -> ImeCursorSnapshot {
+        ImeCursorSnapshot {
+            cursor: active.then_some(ImeRect {
+                x: 200,
+                y: 200,
+                width: 2,
+                height: 20,
+            }),
+            output: ImeRect {
+                x: 88,
+                y: 32,
+                width: 1352,
+                height: 868,
+            },
+            scale_120: 120,
+            sensitive,
+            active,
+            focused_app_id: app.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn clears_ime_session_on_window_close_app_switch_or_disable() {
+        let editor = snap(Some("org.aurora.Editor"), true, false);
+        let empty = snap(None, false, false);
+        let files = snap(Some("org.aurora.Files"), false, false);
+        let editor_modal = snap(Some("org.aurora.Editor"), false, false);
+        let password = snap(Some("org.aurora.Settings"), false, true);
+
+        assert!(should_clear_ime_session(Some(&editor), &empty));
+        assert!(should_clear_ime_session(Some(&editor), &files));
+        assert!(should_clear_ime_session(Some(&editor), &editor_modal));
+        assert!(should_clear_ime_session(Some(&editor), &password));
+
+        // Staying in the same focused app (including X11/XIM apps where
+        // Wayland text-input `active` stays false) must not clear the session.
+        let x11 = snap(Some("x11-chat"), false, false);
+        assert!(!should_clear_ime_session(Some(&x11), &x11));
+        assert!(!should_clear_ime_session(Some(&editor), &editor));
+    }
+
+    #[test]
+    fn clear_active_session_resets_panel_and_capsule_state() {
+        let mut st = SharedPanelState {
+            visible: true,
+            preedit_shown: true,
+            kimpanel_enabled: true,
+            spot_rect: Some(CursorRect {
+                x: 10,
+                y: 20,
+                width: 2,
+                height: 18,
+            }),
+            ..Default::default()
+        };
+        st.candidate.preedit = "nihao".into();
+        st.candidate.candidates.push(CandidateItem {
+            label: "1.".into(),
+            text: "你好".into(),
+            ..Default::default()
+        });
+
+        st.clear_active_session();
+        assert!(!st.visible);
+        assert!(!st.preedit_shown);
+        assert!(!st.kimpanel_enabled);
+        assert!(st.spot_rect.is_none());
+        assert!(st.candidate.candidates.is_empty());
+        assert!(st.candidate.preedit.is_empty());
+        assert!(st.dirty);
+        assert!(st.capsule_dirty);
+    }
 }

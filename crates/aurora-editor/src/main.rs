@@ -331,7 +331,8 @@ impl App {
     fn transition(&mut self, had_modal: bool) {
         if !had_modal && self.modal.is_some() {
             self.index = 0;
-            self.appear = Instant::now()
+            self.appear = Instant::now();
+            self.ime_preedit = None;
         }
     }
 }
@@ -492,7 +493,9 @@ impl AuroraApp for App {
         ctx.request_redraw()
     }
     fn on_close_requested(&mut self, ctx: &mut AppContext<'_>) -> bool {
+        let had = self.modal.is_some();
         self.close_window();
+        self.transition(had);
         self.index = 0;
         ctx.request_redraw();
         self.exit

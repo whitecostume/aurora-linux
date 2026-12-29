@@ -52,6 +52,9 @@ impl PointerHandler for Shell {
                 for dock in &mut self.docks {
                     dock.motion.target(None, true, self.settings.reduce_motion);
                 }
+                if self.dock_drag.is_some() {
+                    self.finish_dock_drag(qh);
+                }
             }
             if self.desktop_popup_pointer(event, qh) {
                 continue;
@@ -322,11 +325,25 @@ impl PointerHandler for Shell {
 
             if let Some(index) = dock_index {
                 match event.kind {
-                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    PointerEventKind::Motion { .. } => {
+                        if self.update_dock_drag(index, (x, y)) {
+                            continue;
+                        }
+                        self.dock_window_hover(index, Some((x, y)), qh);
+                        continue;
+                    }
+                    PointerEventKind::Enter { .. } => {
                         self.dock_window_hover(index, Some((x, y)), qh);
                         continue;
                     }
                     PointerEventKind::Leave { .. } => {
+                        if self
+                            .dock_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.dock_index == index)
+                        {
+                            self.cancel_dock_drag();
+                        }
                         self.dock_window_hover(index, None, qh);
                         continue;
                     }
@@ -674,11 +691,19 @@ impl PointerHandler for Shell {
                             self.settings.reduce_motion,
                         );
                         self.dirty = true;
+                        if let DockAction::App(app_index) = action
+                            && self.begin_dock_drag(index, app_index, region, (x, y))
+                        {
+                            continue;
+                        }
+                    } else {
+                        self.cancel_dock_drag();
                     }
                     if let Err(err) = self.dock_press(index, action, region, button, qh) {
                         eprintln!("Dock panel: {err:?}");
                     }
                 } else {
+                    self.cancel_dock_drag();
                     self.close_dock_windows();
                 }
                 continue;

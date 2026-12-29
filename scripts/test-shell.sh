@@ -175,9 +175,9 @@ for namespace in aurora-ribbon aurora-dock; do
             exit 1
         }
 done
-if ! grep -Eq 'set_size\([0-9]+, 516\)' "$SHELL_LOG" \
+if ! grep -Eq 'set_size\([0-9]+, 483\)' "$SHELL_LOG" \
     || ! grep -Eq 'set_margin\(76, 0, 0, 14\)' "$SHELL_LOG"; then
-    echo "Shell test failed: expected a 516 px Dock at (14,76) for six pinned apps" >&2
+    echo "Shell test failed: expected a 483 px Dock at (14,76) for six pinned apps" >&2
     exit 1
 fi
 
