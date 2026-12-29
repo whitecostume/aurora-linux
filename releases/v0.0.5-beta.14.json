@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Capture screenshots or record a region, window, or the full screen from the new capture toolbar. A live indicator shows when recording is active.\n- Drag files between Wayland and XWayland apps, including supported sandboxed apps. Drop files onto supported Dock apps or onto Trash.\n- Drag pinned Dock apps to reorder them. The Dock remembers your order.\n- The shell renders at each surface's fractional scale for sharper text and controls. Input methods clear stale composition state when focus changes."
+}
