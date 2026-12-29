@@ -1076,18 +1076,19 @@ impl App {
                 })
                 .and_then(|app_id| self.session.lookup(app_id))
                 .map(|saved| {
-                    let output = self
-                        .layout
-                        .output_for_position(Point::from((saved.x, saved.y)));
-                    let frame_inset = if self.windows[index].xdg().ssd {
-                        Size::from((2 * BORDER, FRAME_TOP + BORDER))
+                    let target = self.windows[index].output;
+                    let from = self.layout.output_for_position((saved.x, saved.y).into());
+                    let inset = if self.windows[index].xdg().ssd {
+                        (2 * BORDER, FRAME_TOP + BORDER).into()
                     } else {
-                        Size::from((0, 0))
+                        (0, 0).into()
                     };
-                    session::clamp_to_work_area(
+                    session::restore_on_output(
                         saved,
-                        self.work_area_for_output(output),
-                        frame_inset,
+                        self.layout.outputs[from].rect().loc,
+                        self.layout.outputs[target].rect().loc,
+                        self.work_area_for_output(target),
+                        inset,
                         min_size,
                         max_size,
                     )
@@ -1241,10 +1242,9 @@ impl App {
                         size: Size::from((saved.width, saved.height)),
                         maximized: saved.maximized,
                     });
-                    window.workspace = saved.workspace.min(self.workspace_count.saturating_sub(1));
                 }
             } else if let Some(saved) = restored.as_ref() {
-                window.workspace = saved.workspace.min(self.workspace_count.saturating_sub(1));
+                // Keep the launch workspace; saved.workspace would hijack new launches.
                 window.maximized = saved.maximized;
                 // Restore the client size too. The client picked its own size
                 // on its first commit, so ask it to match the saved layout.
@@ -1299,7 +1299,7 @@ impl App {
             let output = self
                 .layout
                 .output_for_position(self.windows[index].position);
-            if restored.is_none() && self.windows[index].output != output {
+            if self.windows[index].output != output {
                 self.windows[index].workspace = self.active_workspace(output);
             }
             let previous_output = std::mem::replace(&mut self.windows[index].output, output);

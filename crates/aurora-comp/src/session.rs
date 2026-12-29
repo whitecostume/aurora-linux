@@ -2,9 +2,10 @@
 //!
 //! Wayland clients cannot be reconnected by the compositor, so "session
 //! restore" here means: remember each window's geometry keyed by app-id and
-//! workspace, and apply it when the same app-id maps again after a compositor
-//! restart. The session manager restarts the applications; this module only
-//! makes them come back where they were.
+//! apply its size, position and maximized state when the same app-id maps
+//! again. Newly opened windows always land on the active workspace of the
+//! output where they were launched rather than being sent back to an older
+//! workspace.
 //!
 //! The file is `$XDG_STATE_HOME/aurora/session.json` (or
 //! `~/.local/state/aurora/session.json`), mode 0600, written atomically.
@@ -215,6 +216,44 @@ impl SessionStore {
     }
 }
 
+/// Translate a saved window's origin from its previous output onto the output
+/// where the user launched it, preserving its relative offset before clamping.
+pub fn retarget_to_output(
+    saved: &SavedWindow,
+    saved_output_origin: Point<i32, Logical>,
+    target_output_origin: Point<i32, Logical>,
+) -> SavedWindow {
+    if saved_output_origin == target_output_origin {
+        return saved.clone();
+    }
+    SavedWindow {
+        x: saved
+            .x
+            .saturating_sub(saved_output_origin.x)
+            .saturating_add(target_output_origin.x),
+        y: saved
+            .y
+            .saturating_sub(saved_output_origin.y)
+            .saturating_add(target_output_origin.y),
+        ..saved.clone()
+    }
+}
+
+/// Retarget a saved window onto the launch output and clamp it to that
+/// output's work area and the client's size limits.
+pub fn restore_on_output(
+    saved: &SavedWindow,
+    saved_output_origin: Point<i32, Logical>,
+    target_output_origin: Point<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+    frame_inset: Size<i32, Logical>,
+    min_size: Size<i32, Logical>,
+    max_size: Size<i32, Logical>,
+) -> SavedWindow {
+    let shifted = retarget_to_output(saved, saved_output_origin, target_output_origin);
+    clamp_to_work_area(&shifted, area, frame_inset, min_size, max_size)
+}
+
 /// Keep the restored frame inside the output's usable rectangle and within the
 /// client's declared xdg_toplevel min/max size limits (where 0 means
 /// unconstrained on that axis). Otherwise a client-drawn titlebar can end up
@@ -398,6 +437,24 @@ mod tests {
             Size::from((640, 480)),
         );
         assert_eq!((tiny.width, tiny.height), (298, 164));
+    }
+
+    #[test]
+    fn retarget_preserves_relative_offset_across_outputs() {
+        let saved = SavedWindow {
+            app_id: "org.aurora.Files".into(),
+            workspace: 0,
+            x: 300,
+            y: 200,
+            width: 800,
+            height: 520,
+            maximized: false,
+        };
+        let same = retarget_to_output(&saved, Point::from((0, 0)), Point::from((0, 0)));
+        assert_eq!((same.x, same.y), (300, 200));
+        let shifted = retarget_to_output(&saved, Point::from((0, 0)), Point::from((1440, 128)));
+        assert_eq!((shifted.x, shifted.y), (1740, 328));
+        assert_eq!((shifted.width, shifted.height), (800, 520));
     }
 
     #[test]

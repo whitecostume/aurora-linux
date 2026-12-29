@@ -24,6 +24,11 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_HOME/aurora"
 printf '{"dark":true,"accent":2,"reduce_motion":true,"reduce_transparency":false}\n' \
     >"$XDG_CONFIG_HOME/aurora/settings.json"
+# Pre-seed ClientB and ClientC with saved geometry on output 0, workspace 0:
+# switching to another workspace (or output) and launching them must open them
+# on the active workspace of the launch output rather than back on workspace 0.
+printf '{"windows":[{"app_id":"org.aurora.B20B","workspace":0,"x":180,"y":160,"width":800,"height":520,"maximized":false},{"app_id":"org.aurora.B20C","workspace":0,"x":220,"y":180,"width":760,"height":480,"maximized":false}]}\n' \
+    >"$AURORA_SESSION_FILE"
 
 pids=()
 cleanup() {
@@ -139,7 +144,7 @@ wait_snapshot 'd["output_workspaces"][0] == 1' >/dev/null
 
 "$bin/aurora-test-client" --app-id org.aurora.B20B --color 22C58A >"$tmp/client-b.log" 2>&1 &
 pids+=("$!")
-wait_snapshot 'len(d["windows"]) == 2 and any(w["app_id"]=="org.aurora.B20B" and w["workspace"]==1 for w in d["windows"])' >/dev/null
+wait_snapshot 'len(d["windows"]) == 2 and any(w["app_id"]=="org.aurora.B20B" and w["workspace"]==1 and w["output"]==0 and d["active"]==w["id"] for w in d["windows"])' >/dev/null
 
 # --- 1. Overview B20: add workspace (4 -> 5), inline F2 rename, delete non-empty ---
 # Open overview with Super+Tab (evdev 15).
@@ -214,6 +219,12 @@ wait_for_log "$tmp/shell-run1.log" "dock created for output 1"
 move 2000 400
 super_key 4
 wait_snapshot 'd["output_workspaces"] == [0, 2]' >/dev/null
+
+# Launch ClientC (previously saved on output 0 / workspace 0) while pointer is
+# on output 1 / workspace 2: it must map on output 1 / workspace 2 and take focus.
+"$bin/aurora-test-client" --app-id org.aurora.B20C --color F59E0B >"$tmp/client-c.log" 2>&1 &
+pids+=("$!")
+wait_snapshot 'any(w["app_id"]=="org.aurora.B20C" and w["output"]==1 and w["workspace"]==2 and d["active"]==w["id"] for w in d["windows"])' >/dev/null
 
 # Press Super+Space (evdev 57) on secondary output -> launcher opens on output 1, Esc closes and restores focus.
 super_key 57
