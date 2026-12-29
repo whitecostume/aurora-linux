@@ -588,8 +588,8 @@ stop_scene
 
 configure '{"text_size":125}'
 scene appearance 1440x900 appearance-wide
-backtab 12
-expect_layout 0 'page=Appearance width=1118 height=684 nav=224 scale=1.25 .*body_stops=13 .*visible=true focus=theme-dark$'
+backtab 13
+expect_layout 0 'page=Appearance width=1118 height=684 nav=224 scale=1.25 .*body_stops=14 .*visible=true focus=theme-dark$'
 capture appearance-dark-125
 backtab 1
 key 28
@@ -597,7 +597,7 @@ expect_settings '.dark == false'
 capture appearance-light-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false}'
-expect_layout "$before" 'scale=1.5 .*body_stops=13 .*visible=true focus=theme-light$'
+expect_layout "$before" 'scale=1.5 .*body_stops=14 .*visible=true focus=theme-light$'
 capture appearance-light-150
 key 15
 key 57
