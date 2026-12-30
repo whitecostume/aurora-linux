@@ -91,7 +91,7 @@ impl SniBusGate {
 
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let web_access=policy.web_access.clone();
+        let web_access = policy.web_access.clone();
         let policy = Arc::new(policy);
         let handle = thread::Builder::new()
             .name("aurora-sni-gate".to_string())
@@ -107,7 +107,9 @@ impl SniBusGate {
     }
 
     pub fn allow_web_links(&self) {
-        if let Some(access)=&self.web_access {access.store(true,Ordering::Release);}
+        if let Some(access) = &self.web_access {
+            access.store(true, Ordering::Release);
+        }
     }
 
     pub fn stop(&mut self) {
@@ -245,7 +247,7 @@ fn bridge_connection(
                 .min(pending_fds.len());
             let msg_fds: Vec<OwnedFd> = pending_fds.drain(..fd_count).collect();
 
-            if let Some(denied) = check_disallowed_kde_message(&message, header.as_ref(), policy) {
+            if let Some(denied) = check_disallowed_message(&message, header.as_ref(), policy) {
                 // Dropping `msg_fds` closes any attached descriptors cleanly.
                 drop(msg_fds);
                 error_serial = error_serial.wrapping_add(1);
@@ -605,9 +607,8 @@ fn is_own_app_bus_name(name: &str, app_id: Option<&str>) -> bool {
     })
 }
 
-/// Inspect a complete D-Bus message and flag disallowed `org.kde.*` bus-name
-/// requests or method calls.
-fn check_disallowed_kde_message(
+/// Apply launch-specific web access and KDE name restrictions.
+fn check_disallowed_message(
     msg: &[u8],
     header: Option<&HeaderInfo>,
     policy: &SniGatePolicy,
@@ -616,12 +617,17 @@ fn check_disallowed_kde_message(
         return None;
     }
     let le = msg[0] == b'l';
-    if let Some(access)=&policy.web_access
-        && (header.is_none() || header.and_then(|h|h.member.as_deref())==Some("OpenURI"))
-        && !(access.load(Ordering::Acquire) && web_request(msg)) {
-        return Some(DeniedRequest {serial:read_u32(&msg[8..12],le),name:"OpenURI".into(),reason:"Web links require network access and an HTTP(S) URL".into()});
+    if let Some(access) = &policy.web_access
+        && (header.is_none() || header.and_then(|h| h.member.as_deref()) == Some("OpenURI"))
+        && !(access.load(Ordering::Acquire) && web_request(msg))
+    {
+        return Some(DeniedRequest {
+            serial: read_u32(&msg[8..12], le),
+            name: "OpenURI".into(),
+            reason: "Web links require network access and an HTTP(S) URL".into(),
+        });
     }
-    let header=header?;
+    let header = header?;
     let body_len = read_u32(&msg[4..8], le) as usize;
     let serial = read_u32(&msg[8..12], le);
     let fields_len = read_u32(&msg[12..16], le) as usize;
@@ -681,17 +687,24 @@ fn check_disallowed_kde_message(
 
 /// Inspect the decoded arguments even when addressed to a unique bus
 /// name. The upstream proxy restricts the interface, member and object path.
-fn web_request(msg:&[u8])->bool{
-    let Ok(call)=gio::DBusMessage::from_blob(msg,gio::DBusCapabilityFlags::NONE) else {return false};
-    call.member().as_deref()==Some("OpenURI") && call.body().is_some_and(|body|
-        body.type_().as_str()=="(ssa{sv})" && body.child_value(1).str().is_some_and(web_url))
+fn web_request(msg: &[u8]) -> bool {
+    let Ok(call) = gio::DBusMessage::from_blob(msg, gio::DBusCapabilityFlags::NONE) else {
+        return false;
+    };
+    call.member().as_deref() == Some("OpenURI")
+        && call.body().is_some_and(|body| {
+            body.type_().as_str() == "(ssa{sv})" && body.child_value(1).str().is_some_and(web_url)
+        })
 }
 
-pub fn web_url(raw:&str)->bool{
-    use gio::glib::{Uri,UriFlags};
-    raw.len()<=65536 && !raw.chars().any(char::is_control) &&
-        Uri::parse(raw,UriFlags::NONE).is_ok_and(|u| matches!(u.scheme().as_str(),"http"|"https") &&
-            u.host().is_some_and(|host|!host.is_empty()))
+pub fn web_url(raw: &str) -> bool {
+    use gio::glib::{Uri, UriFlags};
+    raw.len() <= 65536
+        && !raw.chars().any(char::is_control)
+        && Uri::parse(raw, UriFlags::NONE).is_ok_and(|u| {
+            matches!(u.scheme().as_str(), "http" | "https")
+                && u.host().is_some_and(|host| !host.is_empty())
+        })
 }
 
 fn read_dbus_string(body: &[u8], le: bool) -> Option<String> {
@@ -841,23 +854,44 @@ mod tests {
     }
 
     #[test]
+    fn only_absolute_web_links_reach_the_browser() {
+        for raw in [
+            "https://example.invalid/a?x=1&y=2#section",
+            "http://example.invalid",
+        ] {
+            assert!(web_url(raw));
+        }
+        for raw in [
+            "file:///tmp/demo",
+            "javascript:alert(1)",
+            "https:///broken",
+            "https://",
+            "https://example.invalid/\nfile",
+            "relative/path",
+            "mailto:person@example.invalid",
+        ] {
+            assert!(!web_url(raw));
+        }
+    }
+
+    #[test]
     fn permits_only_strict_sni_item_names_under_org_kde() {
         let policy = SniGatePolicy {
             app_id: Some("com.qq.QQ".to_string()),
             extra_talk: Vec::new(),
-            web_access:None,
+            web_access: None,
         };
 
         let allowed = build_request_name_call(7, "org.kde.StatusNotifierItem-1234-1");
         assert_eq!(dbus_message_len(&allowed).unwrap(), Some(allowed.len()));
         assert!(
-            check_disallowed_kde_message(&allowed, parse_header_info(&allowed).as_ref(), &policy)
+            check_disallowed_message(&allowed, parse_header_info(&allowed).as_ref(), &policy)
                 .is_none()
         );
 
         let allowed_mpris = build_request_name_call(8, "org.mpris.MediaPlayer2.qqmusic");
         assert!(
-            check_disallowed_kde_message(
+            check_disallowed_message(
                 &allowed_mpris,
                 parse_header_info(&allowed_mpris).as_ref(),
                 &policy
@@ -866,7 +900,7 @@ mod tests {
         );
 
         let denied_watcher = build_request_name_call(9, "org.kde.StatusNotifierWatcher");
-        let denied = check_disallowed_kde_message(
+        let denied = check_disallowed_message(
             &denied_watcher,
             parse_header_info(&denied_watcher).as_ref(),
             &policy,
@@ -877,7 +911,7 @@ mod tests {
 
         let denied_wallet = build_request_name_call(10, "org.kde.kwalletd5");
         assert!(
-            check_disallowed_kde_message(
+            check_disallowed_message(
                 &denied_wallet,
                 parse_header_info(&denied_wallet).as_ref(),
                 &policy
@@ -894,7 +928,7 @@ mod tests {
             0,
         );
         assert!(
-            check_disallowed_kde_message(
+            check_disallowed_message(
                 &watcher_call,
                 parse_header_info(&watcher_call).as_ref(),
                 &policy
@@ -903,7 +937,7 @@ mod tests {
         );
 
         let wallet_call = build_method_call(12, Some("org.kde.kwalletd5"), "open", Vec::new(), 0);
-        let denied_call = check_disallowed_kde_message(
+        let denied_call = check_disallowed_message(
             &wallet_call,
             parse_header_info(&wallet_call).as_ref(),
             &policy,
@@ -916,29 +950,21 @@ mod tests {
         let kde_policy = SniGatePolicy {
             app_id: Some("org.kde.okular".to_string()),
             extra_talk: Vec::new(),
-            web_access:None,
+            web_access: None,
         };
         let own_req = build_request_name_call(13, "org.kde.okular");
         let own_sub = build_request_name_call(14, "org.kde.okular.instance1");
         let other_kde = build_request_name_call(15, "org.kde.kwalletd5");
         assert!(
-            check_disallowed_kde_message(
-                &own_req,
-                parse_header_info(&own_req).as_ref(),
-                &kde_policy
-            )
-            .is_none()
+            check_disallowed_message(&own_req, parse_header_info(&own_req).as_ref(), &kde_policy)
+                .is_none()
         );
         assert!(
-            check_disallowed_kde_message(
-                &own_sub,
-                parse_header_info(&own_sub).as_ref(),
-                &kde_policy
-            )
-            .is_none()
+            check_disallowed_message(&own_sub, parse_header_info(&own_sub).as_ref(), &kde_policy)
+                .is_none()
         );
         assert!(
-            check_disallowed_kde_message(
+            check_disallowed_message(
                 &other_kde,
                 parse_header_info(&other_kde).as_ref(),
                 &kde_policy

@@ -298,6 +298,16 @@ pub struct TreeRow {
 pub fn build_tree_rows(root: &Path, expanded: &BTreeSet<PathBuf>) -> Vec<TreeRow> {
     let mut rows = Vec::new();
     push_tree_node(root, 0, expanded, &mut rows, 160);
+    // Expansion priority decides which rows fit in the budget. Sort the
+    // retained paths component by component so it never changes display order.
+    rows.sort_by_cached_key(|row| {
+        row.path
+            .strip_prefix(root)
+            .expect("tree row is under its root")
+            .iter()
+            .map(|name| (name.to_string_lossy().to_lowercase(), name.to_os_string()))
+            .collect::<Vec<_>>()
+    });
     rows
 }
 
@@ -373,6 +383,7 @@ fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
                     .to_string_lossy()
                     .to_lowercase(),
             )
+            .then_with(|| a.cmp(b))
     });
     dirs
 }
@@ -673,6 +684,43 @@ mod tests {
         expand_ancestors(tmp.path(), &nested, &mut expanded);
         let rows = build_tree_rows(tmp.path(), &expanded);
         assert!(rows.iter().any(|r| r.path == nested && r.depth == 2));
+    }
+
+    #[test]
+    fn navigating_keeps_siblings_in_name_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let alpha = root.join("alpha");
+        let nested = root.join("Zulu/child");
+        fs::create_dir(&alpha).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        let mut expanded = BTreeSet::new();
+        expand_ancestors(root, &alpha, &mut expanded);
+        let before = build_tree_rows(root, &expanded);
+
+        expand_ancestors(root, &nested, &mut expanded);
+        let after = build_tree_rows(root, &expanded);
+        assert_eq!(
+            &after[..before.len()],
+            &[
+                before[0].clone(),
+                before[1].clone(),
+                TreeRow {
+                    expanded: true,
+                    ..before[2].clone()
+                },
+            ]
+        );
+        assert_eq!(after[3].path, nested);
+
+        for index in 0..160 {
+            fs::create_dir(root.join(format!("folder-{index:03}"))).unwrap();
+        }
+        let capped = build_tree_rows(root, &expanded);
+        assert_eq!(capped.len(), 160);
+        assert_eq!(capped[1].path, alpha);
+        assert_eq!(capped[158].path, root.join("Zulu"));
+        assert_eq!(capped[159].path, nested);
     }
 
     #[test]

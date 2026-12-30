@@ -570,7 +570,8 @@ impl DbusProxy {
         let gate_policy = sni_gate::SniGatePolicy {
             app_id: Some(gate_app_id),
             extra_talk: policy.dbus_talk.clone(),
-            web_access: (!policy.portals).then(||std::sync::Arc::new(std::sync::atomic::AtomicBool::new(policy.network))),
+            web_access: (!policy.portals)
+                .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(policy.network))),
         };
         let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream_socket, gate_policy)?;
         Ok(Some(Self {
@@ -582,7 +583,9 @@ impl DbusProxy {
     }
 
     pub fn allow_web_links(&self) {
-        if let Some(gate)=&self.gate {gate.allow_web_links();}
+        if let Some(gate) = &self.gate {
+            gate.allow_web_links();
+        }
     }
 
     pub fn socket(&self) -> &Path {
@@ -624,6 +627,7 @@ fn spawn_xdg_dbus_proxy(
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop")
+                .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.ReadAll@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.OpenFile@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFile@/org/freedesktop/portal/desktop")
                 .arg("--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/*");
@@ -1498,8 +1502,12 @@ impl Sandbox {
 
         let desktop_tools = appimage.is_some() && self.bus_socket.is_some() && self.policy.wayland;
         if desktop_tools {
-            for tool in ["grim","xdg-open"]{
-                command.args(["--symlink", "/run/aurora-exec", &format!("/run/aurora-tools/{tool}")]);
+            for tool in ["grim", "xdg-open"] {
+                command.args([
+                    "--symlink",
+                    "/run/aurora-exec",
+                    &format!("/run/aurora-tools/{tool}"),
+                ]);
             }
         }
         let wayland = if self.policy.wayland {
@@ -1581,7 +1589,7 @@ impl Sandbox {
             }
         }
         if desktop_tools {
-            set("GTK_USE_PORTAL",OsStr::new("1"));
+            set("GTK_USE_PORTAL", OsStr::new("1"));
         }
         if self.bus_socket.is_some() {
             set(

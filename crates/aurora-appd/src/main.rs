@@ -247,7 +247,10 @@ enum ImeEngineAction {
 }
 
 fn main() -> Result<()> {
-    if std::env::args_os().next().is_some_and(|arg| Path::new(&arg).file_name()==Some(OsStr::new("xdg-open"))) {
+    if std::env::args_os()
+        .next()
+        .is_some_and(|arg| Path::new(&arg).file_name() == Some(OsStr::new("xdg-open")))
+    {
         return web_link::run();
     }
     if std::env::args_os()
@@ -672,7 +675,7 @@ fn run(
         if ask_network || forward_network {
             sandbox.set_managed_network(true);
             let process = sandbox.command_with_appimage(program, args, appimage, result_name)?;
-            let managed = network_consent::run(&id, &policy, &process, false,dbus_proxy.as_ref())?;
+            let managed = network_consent::run(&id, &policy, &process, false, dbus_proxy.as_ref())?;
             sandbox.set_managed_network(false);
             if let Some(status) = managed {
                 return Ok(status);
@@ -809,7 +812,7 @@ fn run_flatpak(
             file.as_deref(),
             target,
         );
-        if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true,None)? {
+        if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true, None)? {
             report_crash(&id, status);
             match status.code() {
                 Some(code) => exit(code),

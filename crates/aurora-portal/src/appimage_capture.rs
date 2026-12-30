@@ -11,66 +11,12 @@ pub(super) struct Capture {
     pub backend: ScreenshotBackend,
 }
 
-#[derive(PartialEq, Eq)]
-pub(super) struct Launch {
-    pub id: AppId,
-    pub scope: String,
-    image: PathBuf,
-    generation: String,
-}
-
+use super::appimage_links::{Launch, identity};
 impl Launch {
     fn authorized(&self) -> bool {
         grants::matches(&Settings::load(), &self.id, &self.generation)
             && grants::generation(&self.image).is_ok_and(|generation| generation == self.generation)
     }
-}
-
-pub(super) fn identity(pid: u32) -> Option<Launch> {
-    let proc = PathBuf::from(format!("/proc/{pid}"));
-    if fs::read_link(proc.join("exe")).ok()?
-        != Path::new("/usr/bin/xdg-dbus-proxy").canonicalize().ok()?
-    {
-        return None;
-    }
-    let status = fs::read_to_string(proc.join("status")).ok()?;
-    let parent = status
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))?
-        .trim()
-        .parse::<u32>()
-        .ok()?;
-    if fs::read_link(format!("/proc/{parent}/exe")).ok()?
-        != env::current_exe()
-            .ok()?
-            .with_file_name("aurora-appd")
-            .canonicalize()
-            .ok()?
-    {
-        return None;
-    }
-    let vars = fs::read(proc.join("environ")).ok()?;
-    let raw = vars
-        .split(|&b| b == 0)
-        .find_map(|v| v.strip_prefix(b"AURORA_CAPTURE_ID="))?;
-    let id = AppId::parse(std::str::from_utf8(raw).ok()?).ok()?;
-    let scope = aurora_appd::launch_scope(id.as_str(), parent);
-    let image = PathBuf::from(OsStr::from_bytes(
-        vars.split(|&b| b == 0)
-            .find_map(|v| v.strip_prefix(b"AURORA_CAPTURE_IMAGE="))?,
-    ));
-    let generation = std::str::from_utf8(
-        vars.split(|&b| b == 0)
-            .find_map(|v| v.strip_prefix(b"AURORA_CAPTURE_GENERATION="))?,
-    )
-    .ok()?
-    .to_owned();
-    Some(Launch {
-        id,
-        scope,
-        image,
-        generation,
-    })
 }
 
 static PENDING: AtomicBool = AtomicBool::new(false);

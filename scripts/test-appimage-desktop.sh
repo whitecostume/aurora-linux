@@ -43,6 +43,7 @@ echo '{"network":true}' > "$tmp/config/aurora/policies/desktoptest.json"
 cp resources/portals/aurora.portal "$tmp/portals/"
 ln -s "$bin/aurora-appd" "$tmp/bin/aurora-appd"
 cp "$bin/aurora-portal" "$tmp/bin/"
+printf '{"language":"zh-CN","reduce_motion":true}' >"$tmp/config/aurora/settings.json"
 echo sample >"$HOME/Downloads/report 1.txt"
 echo private >"$HOME/Downloads/secret"
 cat >"$tmp/bin/aurora-picker" <<'SH'
@@ -50,7 +51,8 @@ cat >"$tmp/bin/aurora-picker" <<'SH'
 set -eu
 test "$1" = --start && test "$2" = "$HOME" && test "$3" = --out
 test -d "$2/Pictures" && test -d "$2/Downloads"
-echo picker >>"$HOME/calls"
+echo picker >>"$tmp/calls"
+if [ "$(wc -l < "$tmp/calls")" = 1 ]; then exec "$bin/aurora-picker" "$@"; fi
 printf '%s' "$HOME/Downloads/report 1.txt" >"$4"
 SH
 cat >"$tmp/payload/AppRun" <<'PY'
@@ -66,6 +68,15 @@ path="/org/freedesktop/portal/desktop"
 iface="org.freedesktop.portal.FileChooser"
 def call(i,m,args):
     return bus.call_sync(dest,path,i,m,args,None,Gio.DBusCallFlags.NONE,5000,None).unpack()
+if Path("/app/home/offline").exists():
+    try:
+        call("org.freedesktop.portal.OpenURI","OpenURI",GLib.Variant("(ssa{sv})",("","https://offline.example.invalid/",{})))
+    except GLib.Error as e:
+        assert "AccessDenied" in str(e),e
+    else:
+        raise AssertionError("offline launch opened a web link")
+    print("offline web access denied",flush=True)
+    raise SystemExit(0)
 version=call("org.freedesktop.DBus.Properties","Get",GLib.Variant("(ss)",(iface,"version")))[0]
 print("chooser version",version,flush=True)
 loop=GLib.MainLoop()
@@ -85,6 +96,11 @@ assert uri=="file:///app/home/portal/report%201.txt",uri
 selected=Path(Gio.File.new_for_uri(uri).get_path())
 assert selected.read_text().strip()=="sample"
 assert not selected.with_name("secret").exists()
+try:
+    with selected.open("r+b"):
+        raise AssertionError("opening a document granted write access")
+except PermissionError:
+    pass
 # GTK 3 native dialogs must reach the same backend instead of showing
 # a second file browser rooted in /app/home.
 import ctypes as ct
@@ -114,7 +130,7 @@ mksquashfs "$tmp/payload" "$tmp/fs" -noappend -processors 1 -no-progress -all-ro
 cat "${1:?supply a Type 2 runtime}" "$tmp/fs" >"$tmp/DesktopTest.AppImage"
 "$bin/aurora-appimage" install "$tmp/DesktopTest.AppImage"
 dbus-run-session -- bash -eu <<'SH'
-"$bin/aurora-comp" --backend headless --size 1440x900 --no-xwayland --socket "$WAYLAND_DISPLAY" --exit-after-ms 30000 >"$tmp/comp.log" 2>&1 &
+"$bin/aurora-comp" --backend headless --size 1440x900 --no-xwayland --socket "$WAYLAND_DISPLAY" --test-place 96,96 --exit-after-frames 520 --test-click-frame 112 --test-click 160,300 --test-click 350,274 --test-click 666,577 >"$tmp/comp.log" 2>&1 &
 comp=$!
 trap 'kill "$comp" ${portal:-} ${front:-} 2>/dev/null || true; wait || true' EXIT
 sleep .4
@@ -126,7 +142,12 @@ front=$!
 gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 timeout 15 "$bin/aurora-appd" app-image --id desktoptest >"$tmp/client.log" 2>&1
 cat "$tmp/client.log"
-[[ $(grep -cx picker "$HOME/calls") == 2 ]]
+touch "$XDG_DATA_HOME/aurora/apps/desktoptest/home/offline"
+echo '{"network":false}' >"$tmp/config/aurora/policies/desktoptest.json"
+timeout 8 "$bin/aurora-appd" app-image --id desktoptest >"$tmp/offline.log" 2>&1
+grep -q 'offline web access denied' "$tmp/offline.log"
+[[ $(grep -cx picker "$tmp/calls") == 2 ]]
 for _ in {1..30}; do [[ ! -s "$HOME/links" ]] || break; sleep .05; done
 [[ $(cat "$HOME/links") == 'https://web.example.invalid/mail?a=1&b=two%20words#inbox' ]]
+echo 'AppImage OpenFile, GTK, web handoff and offline restrictions passed'
 SH

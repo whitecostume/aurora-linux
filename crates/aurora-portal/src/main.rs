@@ -875,7 +875,7 @@ fn option_u32(options: &HashMap<String, OwnedValue>, key: &str) -> Option<u32> {
         .and_then(|value| u32::try_from(value.clone()).ok())
 }
 
-async fn screenshot_frontend(connection: &zbus::Connection, header: &Header<'_>) -> bool {
+async fn verified_frontend(connection: &zbus::Connection, header: &Header<'_>) -> bool {
     let Ok(owner) = app_chooser::frontend_owner(connection, header).await else {
         return false;
     };
@@ -920,7 +920,7 @@ impl ScreenshotBackend {
         // A client must not use this signed process as a capture proxy by
         // calling the implementation interface directly. Bind the sender
         // to both the bus owner and the installed desktop portal executable.
-        if !screenshot_frontend(connection, &header).await {
+        if !verified_frontend(connection, &header).await {
             return (2, HashMap::new());
         }
         match self.capture() {
@@ -1034,8 +1034,16 @@ pub(crate) fn copy_readonly_drop_into_appspace(
     }
     let space = AppSpace::for_current_user(app_id)?;
     let portal_dir = space.home().join("portal");
+    // The sandbox owns its home. Pin the portal directory before creating
+    // files and never follow a replacement symlink when setting modes.
     fs::create_dir_all(&portal_dir)?;
-    fs::set_permissions(&portal_dir, fs::Permissions::from_mode(0o700))?;
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(&portal_dir)?;
+    directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+    use std::os::fd::AsRawFd;
+    let portal_dir = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     let base_name = canonical
         .file_name()
         .map(|n| n.to_string_lossy().replace('/', "_"))
@@ -1068,7 +1076,7 @@ pub(crate) fn copy_readonly_drop_into_appspace(
             Ok(mut writer) => {
                 copy(&mut reader, &mut writer)?;
                 writer.sync_all().ok();
-                fs::set_permissions(&target, fs::Permissions::from_mode(0o444))?;
+                writer.set_permissions(fs::Permissions::from_mode(0o444))?;
                 return Ok(std::ffi::OsString::from(candidate));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1283,16 +1291,15 @@ impl FileChooserBackend {
             .and_then(|value| bool::try_from(value).ok())
             .unwrap_or(false);
         let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
-        let Ok(launch)=appimage_links::chooser_launch(connection,&header,&handle).await else {return (2,HashMap::new());};
-        let host_path = launch.is_none() && self.frontend_delivers(connection, &header, &app_id).await;
-        let app_id=launch.as_ref().map_or(app_id,|app|app.id.to_string());
-        let current_folder=current_folder.filter(|_|launch.is_none());
+        let Ok(recipient) = self.recipient(connection, &header, &handle, app_id).await else {
+            return (2, HashMap::new());
+        };
+        // /app/home and /tmp are not host folders. Start in the user's home.
+        let current_folder = current_folder.filter(|_| !recipient.appimage);
         match self
             .pick(
-                &app_id,
-                launch.is_some(),
+                &recipient,
                 directory,
-                host_path,
                 &filters,
                 current_filter,
                 current_folder.as_deref(),
@@ -1321,15 +1328,16 @@ impl FileChooserBackend {
         let _ = (parent_window, title);
         let name = option_string(&options, "current_name").unwrap_or_else(|| "untitled".into());
         let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
-        let Ok(launch)=appimage_links::chooser_launch(connection,&header,&handle).await else {return (2,HashMap::new());};
-        let host_path = launch.is_none() && self.frontend_delivers(connection, &header, &app_id).await;
-        let app_id=launch.as_ref().map_or(app_id,|app|app.id.to_string());
-        let current_folder=current_folder.filter(|_|launch.is_none());
+        let Ok(recipient) = self.recipient(connection, &header, &handle, app_id).await else {
+            return (2, HashMap::new());
+        };
+        // /app/home and /tmp are not host folders. Start in the user's home.
+        let current_folder = current_folder.filter(|_| !recipient.appimage);
         match self
             .pick_save(
-                &app_id,
+                &recipient.id,
                 &name,
-                host_path,
+                recipient.host_path,
                 &filters,
                 current_filter,
                 current_folder.as_deref(),
@@ -1371,7 +1379,35 @@ fn option_string(options: &HashMap<String, OwnedValue>, key: &str) -> Option<Str
         .filter(|value| !value.is_empty())
 }
 
+struct ChooserRecipient {
+    id: String,
+    host_path: bool,
+    appimage: bool,
+}
+
 impl FileChooserBackend {
+    async fn recipient(
+        &self,
+        connection: &zbus::Connection,
+        header: &Header<'_>,
+        handle: &OwnedObjectPath,
+        id: String,
+    ) -> Result<ChooserRecipient> {
+        if let Some(launch) = appimage_links::chooser_launch(connection, header, handle).await? {
+            return Ok(ChooserRecipient {
+                id: launch.id.to_string(),
+                host_path: false,
+                appimage: true,
+            });
+        }
+        let host_path = self.frontend_delivers(connection, header, &id).await;
+        Ok(ChooserRecipient {
+            id,
+            host_path,
+            appimage: false,
+        })
+    }
+
     async fn frontend_delivers(
         &self,
         connection: &zbus::Connection,
@@ -1398,18 +1434,15 @@ impl FileChooserBackend {
                         }))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn pick(
         &self,
-        app_id: &str,
-        appimage:bool,
+        recipient: &ChooserRecipient,
         directory: bool,
-        host_path: bool,
         filters: &[PortalFilter],
         current_filter: Option<usize>,
         current_folder: Option<&Path>,
     ) -> Result<(String, Option<PortalFilter>)> {
-        if directory && !host_path {
+        if directory && !recipient.host_path {
             bail!("directory selection requires the desktop portal frontend");
         }
         let (choice, chosen_filter) = self
@@ -1421,15 +1454,20 @@ impl FileChooserBackend {
         if (directory && !path.is_dir()) || (!directory && !path.is_file()) {
             bail!("selected path does not match the requested type");
         }
-        let uri = if appimage {
-            let id=AppId::parse(app_id)?;
-            let name=match self.docs.as_ref().map(|docs|docs.binding(app_id)){
-                Some(docs::Binding::Current)=>self.docs.as_ref().unwrap().share_readonly(app_id,&path)?,
-                Some(docs::Binding::Stale)=>bail!("stale AppImage document mount"),
-                _=>copy_readonly_drop_into_appspace(&id,&path)?,
+        let app_id = recipient.id.as_str();
+        let uri = if recipient.appimage {
+            let id = AppId::parse(app_id)?;
+            let name = match self.docs.as_ref().map(|docs| docs.binding(app_id)) {
+                Some(docs::Binding::Current) => {
+                    self.docs.as_ref().unwrap().share_readonly(app_id, &path)?
+                }
+                Some(docs::Binding::Stale) => bail!("stale AppImage document mount"),
+                _ => copy_readonly_drop_into_appspace(&id, &path)?,
             };
-            format!("file:///app/home/portal/{}",encode_uri_component(&name))
-        } else {self.deliver(app_id, &path, false, host_path)?};
+            format!("file:///app/home/portal/{}", encode_uri_component(&name))
+        } else {
+            self.deliver(app_id, &path, false, recipient.host_path)?
+        };
         Ok((uri, chosen_filter))
     }
 

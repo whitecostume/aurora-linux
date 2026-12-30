@@ -123,9 +123,11 @@ pub fn run(
                 if allow {
                     match start_forwarder(tap.as_raw_fd()) {
                         Ok(child) => {
-                            if let Some(proxy)=proxy {proxy.allow_web_links();}
+                            if let Some(proxy) = proxy {
+                                proxy.allow_web_links();
+                            }
                             forwarder = Some(ManagedChild(child));
-                        },
+                        }
                         Err(error) => {
                             eprintln!("aurora-appd: network forwarding failed for {id}: {error}")
                         }
