@@ -63,7 +63,6 @@ struct Control {
 enum ControlKind {
     Button { primary: bool },
     Toggle(bool),
-    Value,
 }
 
 impl Control {
@@ -87,14 +86,6 @@ impl Control {
         Self {
             kind: ControlKind::Button { primary: true },
             ..Self::button(label, action)
-        }
-    }
-
-    fn value(label: tr::Key) -> Self {
-        Self {
-            label: tr::t(label),
-            kind: ControlKind::Value,
-            action: None,
         }
     }
 }
@@ -314,12 +305,6 @@ impl ConnectionPage {
                 let (width, height) = match control.kind {
                     ControlKind::Toggle(_) => paint.toggle_size(),
                     ControlKind::Button { .. } => (button_width(paint, &control.label), height),
-                    ControlKind::Value => {
-                        let style = paint.style(8.0, 11.0);
-                        let width = paint.text.measure_styled(&control.label, style).ceil() as i32
-                            + 2 * paint.px(6);
-                        (width, paint.px(11) + 2 * paint.px(3))
-                    }
                 };
                 (rect(0, 0, width, height), control)
             })
@@ -463,21 +448,6 @@ impl ConnectionPage {
                         control.action.is_some(),
                         primary && control.action.is_some(),
                     ),
-                    ControlKind::Value => {
-                        fill(
-                            &mut column.canvas,
-                            control_at,
-                            5.0,
-                            color(paint.theme.accent_soft),
-                        );
-                        paint.center(
-                            column,
-                            &control.label,
-                            control_at,
-                            paint.style(8.0, 11.0),
-                            paint.theme.focus,
-                        );
-                    }
                 }
             }
         }

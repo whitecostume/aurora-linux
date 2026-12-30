@@ -45,8 +45,7 @@ mkdir -p "$HOME_DIR/.local/share/aurora/apps/$APP_ID/home"
 mkdir -p "$HOME_DIR/.config/aurora"
 printf '%s\n' '{"text_size":100}' >"$HOME_DIR/.config/aurora/settings.json"
 
-# At 100% the first app row's toggle is at (1131, 438) when the
-# 1120×720 frame is placed at (95, 43).
+# Open the first application, then change network access in its detail view.
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
@@ -54,7 +53,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --screenshot "$OUT" \
     --screenshot-frame 290 \
     --exit-after-frames 330 \
-    --test-place 95,43 --test-click 1131,438 --test-click-frame 240 \
+    --test-place 95,43 --test-click 530,205 --test-click 1080,262 --test-click-frame 180 \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
 

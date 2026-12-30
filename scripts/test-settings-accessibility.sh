@@ -1050,7 +1050,7 @@ export PATH=$test_path
 configure '{"text_size":150}'
 scene permissions 1440x900 permissions-empty
 expect_layout 0 'settings-permissions spaces=0 launches=0'
-expect_layout 0 'page=Permissions .*body_stops=0'
+expect_layout 0 'page=Permissions .*body_stops=3 '
 capture permissions-empty-150
 stop_scene
 
@@ -1059,18 +1059,22 @@ for id in Files Store VeryLongApplicationSpaceName; do
 done
 mkdir -p "$XDG_CONFIG_HOME/aurora/policies" "$XDG_STATE_HOME/aurora/audit"
 printf '{"network":true}\n' >"$XDG_CONFIG_HOME/aurora/policies/org.aurora.Store.json"
-device_reference permissions 3 'body_stops=3 stop_height=34 .*visible=true focus=app-network-0$'
+device_reference permissions 3 'body_stops=6 stop_height=70 .*visible=true focus=permission-open-org.aurora.Files$'
 stop_scene
 
 configure '{"text_size":125,"dark":false,"high_contrast":true}'
 scene permissions 800x600 permissions-compact
 backtab 1
-expect_layout 0 'page=Permissions width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=3 stop_height=34 .*visible=true focus=app-network-2$'
+expect_layout 0 'page=Permissions width=698 height=520 nav=176 scale=1.25 .*body_stops=6 stop_height=70 .*visible=true focus=permission-open-org.aurora.VeryLongApplicationSpaceName$'
 capture permissions-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=app-network-2$'
+expect_layout "$before" 'scale=1.5 .*stop_height=84 .*visible=true focus=permission-open-org.aurora.VeryLongApplicationSpaceName$'
 capture permissions-compact-150
+key 28
+expect_layout 0 'page=Permissions .*body_stops=5 .*visible=true focus=app-network-2$'
+capture permissions-detail-150
+[[ ! -e "$XDG_CONFIG_HOME/aurora/policies/org.aurora.VeryLongApplicationSpaceName.json" ]]
 key 57
 policy="$XDG_CONFIG_HOME/aurora/policies/org.aurora.VeryLongApplicationSpaceName.json"
 audit="$XDG_STATE_HOME/aurora/audit/apps.log"
@@ -1094,17 +1098,28 @@ printf '{"network":true}\n' >"$chromium_policy"
 printf '{"network":false}\n' >"$policy_only"
 configure '{"text_size":100,"reduce_motion":true}'
 HOME="$permissions_home" scene permissions 1440x900 permissions-flatpak
-expect_layout 0 'settings-standard page=Permissions width=1118 height=684'
-expect_layout 0 'apps=14 online=3 row_height=44 scroll=0 visible=com.example.App00=false'
+expect_layout 0 'page=Permissions width=1118 height=684 .*scroll=0 .*body_stops=17 '
+expect_layout 0 'settings-permissions spaces=14 '
 capture permissions-flatpak-top
 before=$(wc -l <"$app_log")
 key 109
-expect_layout "$before" 'apps=14 online=3 row_height=44 scroll=[1-9][0-9]* visible=.*org.chromium.Chromium=true,org.example.PolicyOnly=false'
+expect_layout "$before" 'page=Permissions .*scroll=[1-9][0-9]* .*body_stops=17 '
 capture permissions-flatpak-scrolled
 backtab 2
-before=$(wc -l <"$app_log")
+expect_layout 0 'visible=true focus=permission-open-org.chromium.Chromium$'
+key 28
+expect_layout 0 'page=Permissions .*scroll=0 .*visible=true focus=app-network-12$'
+jq -e '.network == true' "$chromium_policy" >/dev/null
+capture permissions-flatpak-detail
 key 57
-expect_layout "$before" 'apps=14 online=2 .*visible=.*org.chromium.Chromium=false'
+for _ in {1..40}; do
+    if jq -e '.network == false' "$chromium_policy" >/dev/null; then break; fi
+    sleep .1
+done
+before=$(wc -l <"$app_log")
+key 1
+expect_layout "$before" 'page=Permissions .*scroll=[1-9][0-9]* .*visible=true focus=permission-open-org.chromium.Chromium$'
+capture permissions-flatpak-return
 jq -e '.network == false' "$chromium_policy" >/dev/null
 jq -e '.network == false' "$policy_only" >/dev/null
 grep -q '"id":"org.chromium.Chromium".*"network":false' "$audit"

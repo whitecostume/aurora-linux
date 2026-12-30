@@ -429,9 +429,6 @@ pub const CARD_RADIUS: f32 = 14.0;
 pub const CARD_PAD: i32 = 16;
 /// `margin-top:16px` between cards.
 pub const CARD_GAP: i32 = 16;
-/// `settings.html`'s `.content::-webkit-scrollbar` and its thumb.
-pub const CONTENT_SCROLL_W: i32 = 7;
-pub const CONTENT_SCROLL_RADIUS: f32 = 4.0;
 /// The card's title line, and the space under it before the first row.
 pub const CARD_TITLE_H: i32 = 26;
 /// A row: `padding:9px 0` around two lines of text.
@@ -523,20 +520,6 @@ pub fn row(card: Card, index: i32) -> Row {
             height: 22,
         },
     }
-}
-
-/// Settings' `.content` scrolls while the sidebar stays fixed. These cards
-/// keep their reference geometry and can grow with the permission records.
-pub fn permission_cards(apps: usize, launches: usize, offset: i32) -> [Card; 3] {
-    let guarantees = card(offset, 0, card_height(3));
-    let apps_top = guarantees.rect.height + CARD_GAP;
-    let apps = card(offset, apps_top, card_height(apps.max(1) as i32));
-    let audit = card(
-        offset,
-        apps_top + apps.rect.height + CARD_GAP,
-        card_height(launches.max(1) as i32),
-    );
-    [guarantees, apps, audit]
 }
 
 /// The scale a page composed at [`REFERENCE`] is drawn at in a `width` ×

@@ -1,85 +1,10 @@
 use super::{ConnectionPage, Control};
 use crate::reflow::{Column, Paint, Rect};
-use crate::{Action, SandboxSummary, UpdateInfo, tr};
+use crate::{Action, UpdateInfo, tr};
 
 pub(in crate::reflow) struct SystemPage([ConnectionPage; 3]);
 
 impl SystemPage {
-    pub(in crate::reflow) fn permissions(
-        paint: &mut Paint<'_>,
-        column: &mut Column,
-        bounds: Rect,
-        sandbox: &SandboxSummary,
-        launches: &[(String, String)],
-    ) -> Self {
-        let mut guarantees = ConnectionPage::new(paint, bounds, "App Space");
-        guarantees.indicator = tr::t(tr::Key::Enabled).into();
-        guarantees.row(
-            paint,
-            tr::t(tr::Key::SystemReadOnly),
-            tr::t(tr::Key::SystemReadOnlyDetail),
-            [Control::value(tr::Key::ReadOnly)],
-            None,
-        );
-        guarantees.row(
-            paint,
-            tr::t(tr::Key::AppWriteScope),
-            tr::t(tr::Key::AppWriteScopeDetail),
-            [Control::value(tr::Key::Restricted)],
-            None,
-        );
-        guarantees.row(
-            paint,
-            tr::t(tr::Key::AuditLog),
-            tr::t(tr::Key::AuditLogDetail),
-            None,
-            None,
-        );
-        guarantees.finish(paint, column, "");
-
-        let bounds = guarantees.card.next(paint.px(16));
-        let mut apps = ConnectionPage::new(paint, bounds, tr::t(tr::Key::Apps));
-        let summary = tr::two(tr::Key::SandboxSummary, sandbox.total, sandbox.with_network);
-        if sandbox.apps.is_empty() {
-            apps.row(
-                paint,
-                tr::t(tr::Key::NoAppSpaces),
-                tr::t(tr::Key::NoAppSpacesDetail),
-                None,
-                None,
-            );
-        }
-        for app in &sandbox.apps {
-            apps.row(
-                paint,
-                app.id.to_string(),
-                app.detail(),
-                [Control::toggle(app.enabled, app.action())],
-                None,
-            );
-        }
-        apps.finish(paint, column, "");
-        apps.indicator = summary.into();
-
-        let bounds = apps.card.next(paint.px(16));
-        let mut audit = ConnectionPage::new(paint, bounds, tr::t(tr::Key::RecentLaunches));
-        audit.indicator = tr::t(tr::Key::ArgsNotRecorded).into();
-        if launches.is_empty() {
-            audit.row(
-                paint,
-                tr::t(tr::Key::NoAuditRecords),
-                tr::t(tr::Key::NoAuditRecordsDetail),
-                None,
-                None,
-            );
-        }
-        for (id, program) in launches {
-            audit.row(paint, id.clone(), program.clone(), None, None);
-        }
-        audit.finish(paint, column, &tr::t(tr::Key::PermissionsNote));
-        Self([guarantees, apps, audit])
-    }
-
     pub(in crate::reflow) fn updates(
         paint: &mut Paint<'_>,
         column: &mut Column,

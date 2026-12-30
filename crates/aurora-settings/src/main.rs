@@ -18,6 +18,7 @@ mod input_method;
 mod layout;
 mod machine;
 mod paper;
+mod permissions;
 mod power_profile;
 mod printers;
 mod reflow;
@@ -142,48 +143,23 @@ const POWER_MODE_H: i32 = 74;
 const DEFAULTS_CANDIDATE_H: i32 = 26;
 const DEFAULTS_NOTE_H: i32 = 22;
 
-enum SandboxPermission {
-    Network(u64),
-    Screenshot { path: PathBuf, generation: String },
+struct ScreenshotAccess {
+    path: PathBuf,
+    generation: String,
+    enabled: bool,
 }
 
-// settings.html bindPermissions uses one connectionRow per switch. Both
-// the reference and reflow layouts consume the same ordered actions.
 struct SandboxApp {
     id: AppId,
-    enabled: bool,
-    permission: SandboxPermission,
+    name: String,
+    icon: Option<PathBuf>,
+    network: bool,
+    memory_mb: u64,
+    screenshot: Option<ScreenshotAccess>,
 }
 
-impl SandboxApp {
-    fn action(&self) -> Action {
-        match self.permission {
-            SandboxPermission::Network(_) => Action::AppNetwork(self.id.clone()),
-            SandboxPermission::Screenshot { .. } => Action::AppScreenshot(self.id.clone()),
-        }
-    }
-    fn detail(&self) -> String {
-        match self.permission {
-            SandboxPermission::Network(memory) => tr::one(
-                if self.enabled {
-                    tr::Key::NetworkPolicyOn
-                } else {
-                    tr::Key::NetworkPolicyOff
-                },
-                memory,
-            ),
-            SandboxPermission::Screenshot { .. } => tr::t(if self.enabled {
-                tr::Key::ScreenshotPolicyOn
-            } else {
-                tr::Key::ScreenshotPolicyOff
-            }),
-        }
-    }
-}
-
+#[derive(Default)]
 struct SandboxSummary {
-    total: usize,
-    with_network: usize,
     apps: Vec<SandboxApp>,
 }
 
@@ -218,45 +194,50 @@ fn load_sandbox_summary() -> SandboxSummary {
         }
     }
     let directory = aurora_apps::appimage_dir();
-    let registry = aurora_apps::Registry::load_from(&[], directory.as_deref());
+    let images = aurora_apps::Registry::load_from(&[], directory.as_deref());
+    let desktop = aurora_apps::Registry::load_from(&aurora_apps::application_dirs(), None);
     let settings = Settings::load();
     let mut apps = Vec::new();
-    let mut total = 0;
-    let mut with_network = 0;
     for id in ids.iter().filter_map(|id| AppId::parse(id).ok()) {
         let policy = AppPolicy::resolve(&id, None)
             .map(|resolved| resolved.policy)
             .unwrap_or_default();
-        total += 1;
-        with_network += usize::from(policy.network);
-        apps.push(SandboxApp {
-            id: id.clone(),
-            enabled: policy.network,
-            permission: SandboxPermission::Network(policy.memory_max_mb),
+        let registry = if images.get(id.as_str()).is_some() {
+            &images
+        } else {
+            &desktop
+        };
+        let entry = registry.get(id.as_str());
+        let name = entry
+            .map(|e| e.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_string());
+        let icon = entry.and_then(|e| registry.app_icon_path(e, 64));
+        let screenshot = entry.and_then(|e| {
+            let aurora_apps::AppSource::AppImage { path } = &e.source else {
+                return None;
+            };
+            let generation = aurora_appd::screenshot_grants::generation(path).ok()?;
+            Some(ScreenshotAccess {
+                enabled: aurora_appd::screenshot_grants::matches(&settings, &id, &generation),
+                path: path.clone(),
+                generation,
+            })
         });
-        if let Some(aurora_apps::AppSource::AppImage { path }) =
-            registry.get(id.as_str()).map(|entry| &entry.source)
-            && let Ok(generation) = aurora_appd::screenshot_grants::generation(path)
-        {
-            let enabled = aurora_appd::screenshot_grants::matches(&settings, &id, &generation);
-            apps.push(SandboxApp {
-                id,
-                enabled,
-                permission: SandboxPermission::Screenshot {
-                    path: path.clone(),
-                    generation,
-                },
-            });
-        }
+        apps.push(SandboxApp {
+            id,
+            name,
+            icon,
+            network: policy.network,
+            memory_mb: policy.memory_max_mb,
+            screenshot,
+        });
     }
-    SandboxSummary {
-        total,
-        with_network,
-        apps,
-    }
+    apps.sort_by_cached_key(|app| app.name.to_lowercase());
+    SandboxSummary { apps }
 }
 
-fn load_recent_launches() -> Vec<(String, String)> {
+fn load_recent_launches(id: &AppId) -> Vec<String> {
     let Some(path) = AuditLog::path() else {
         return Vec::new();
     };
@@ -267,10 +248,10 @@ fn load_recent_launches() -> Vec<(String, String)> {
         .rev()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|entry| {
-            Some((
-                entry.get("id")?.as_str()?.to_string(),
-                entry.get("program")?.as_str()?.to_string(),
-            ))
+            if entry.get("id")?.as_str()? != id.as_str() {
+                return None;
+            }
+            Some(entry.get("program")?.as_str()?.to_string())
         })
         .take(3)
         .collect()
@@ -1244,6 +1225,8 @@ enum Action {
     Accent(usize),
     /// Switch the interface language and persist it to `settings.json`.
     Language(Language),
+    PermissionOpen(AppId),
+    PermissionBack,
     AppNetwork(AppId),
     AppScreenshot(AppId),
     /// Ask the update service to check for a new image.
@@ -2282,8 +2265,12 @@ fn main() -> Result<()> {
         text: TextRenderer::new(),
         settings: settings.clone(),
         tab,
-        sandbox: load_sandbox_summary(),
-        launches: load_recent_launches(),
+        sandbox: if matches!(tab, Tab::Permissions | Tab::About) {
+            load_sandbox_summary()
+        } else {
+            SandboxSummary::default()
+        },
+        permission_view: Default::default(),
         // Static facts need no disk reads during redraws.
         machine: machine::Machine::read(),
         // Filled in after the first roundtrip, once wl_output info arrives.
@@ -2483,7 +2470,7 @@ struct App {
     settings: Settings,
     tab: Tab,
     sandbox: SandboxSummary,
-    launches: Vec<(String, String)>,
+    permission_view: permissions::View,
     advertised_outputs: Vec<AppOutputInfo>,
     /// Current displays. Refreshed from the compositor after every apply.
     outputs: Vec<DisplayInfo>,
@@ -2511,7 +2498,7 @@ struct App {
     about_subpage: AboutSubpage,
     about_storage: Vec<system_storage::Entry>,
     about_advanced_open: bool,
-    page_transition: aurora_ui::widgets::motion::ViewTransition<Tab>,
+    page_transition: aurora_ui::widgets::motion::ViewTransition<(Tab, Option<AppId>)>,
     about_renaming: bool,
     about_rename_input: TextInput,
     about_copied_until: Option<Instant>,
@@ -2578,6 +2565,7 @@ impl App {
                 | Tab::Drivers
                 | Tab::Printers
                 | Tab::Startup
+                | Tab::Permissions
                 | Tab::Storage
         ) || reflow::enabled(self.settings.text_size)
     }
@@ -2596,6 +2584,7 @@ impl App {
             self.sound.refresh();
         }
         if tab == Tab::About {
+            self.sandbox = load_sandbox_summary();
             self.machine.graphics = machine::Machine::read_graphics();
             self.about_storage = system_storage::read().unwrap_or_default();
             self.about_subpage = AboutSubpage::Overview;
@@ -2604,9 +2593,9 @@ impl App {
         if tab == Tab::Power && self.tab != tab {
             self.refresh_power_profile();
         }
+        self.permission_view = Default::default();
         if tab == Tab::Permissions {
             self.sandbox = load_sandbox_summary();
-            self.launches = load_recent_launches();
         }
         if self.tab == Tab::Accounts && tab != Tab::Accounts {
             self.accounts.leave();
@@ -3195,7 +3184,6 @@ impl App {
         let active_page = self.regions.iter().find_map(|(region, item)| {
             (*item == Action::Tab(layout::nav_tab(self.tab))).then_some(*region)
         });
-        let reveal_body = self.reflow.reveal;
         let nav_offset =
             self.reflow
                 .fit_standard_nav(nav_height, page_h, nav_focus.or(active_page));
@@ -3212,28 +3200,6 @@ impl App {
         let content = layout::content_rect();
         let content_x = content.x;
         let content_width = content.width;
-        let mut permissions_offset = 0;
-        if self.tab == Tab::Permissions {
-            let [_, apps, audit] =
-                layout::permission_cards(self.sandbox.apps.len(), self.launches.len(), 0);
-            let target = match &self.keyboard_focus {
-                Some(action @ (Action::AppNetwork(_) | Action::AppScreenshot(_)))
-                    if reveal_body =>
-                {
-                    self.sandbox
-                        .apps
-                        .iter()
-                        .position(|app| &app.action() == action)
-                        .map(|index| layout::row(apps, index as i32).rect)
-                }
-                _ => None,
-            };
-            permissions_offset = self.reflow.fit_standard_body(
-                audit.rect.y + audit.rect.height + layout::CONTENT_PAD_Y + 24,
-                page_h,
-                target,
-            );
-        }
         // The page identity is shared with the launcher's search, so the
         // heading comes from the same catalogue the nav uses instead of a
         // second match that could fall out of step with the page labels.
@@ -3252,7 +3218,7 @@ impl App {
         canvas.draw_styled(
             &title,
             content_x,
-            content.y - permissions_offset,
+            content.y,
             content_width as f32,
             TextStyle::new(
                 layout::HEAD_H1,
@@ -3266,7 +3232,7 @@ impl App {
         canvas.draw_styled(
             &subtitle,
             content_x,
-            content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP - permissions_offset,
+            content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP,
             content_width as f32,
             TextStyle::new(
                 layout::HEAD_SUB,
@@ -3284,7 +3250,7 @@ impl App {
                 &self.text,
                 layout::Rect {
                     x: 0,
-                    y: content.y + 4 - permissions_offset,
+                    y: content.y + 4,
                     width: content_width,
                     height: 0,
                 },
@@ -5242,175 +5208,7 @@ impl App {
                 );
             }
             Tab::Sound => unreachable!("sound always uses reflow"),
-            Tab::Permissions => {
-                // The design's 权限 page: what the sandbox guarantees, then the
-                // app spaces themselves. Count rows separately from apps.
-                let summary = tr::two(
-                    tr::Key::SandboxSummary,
-                    self.sandbox.total,
-                    self.sandbox.with_network,
-                );
-                let [guarantees, second, third] = layout::permission_cards(
-                    self.sandbox.apps.len(),
-                    self.launches.len(),
-                    -permissions_offset,
-                );
-                page.card(&mut canvas, guarantees);
-                page.title(&mut canvas, &mut self.text, guarantees, "App Space");
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    guarantees,
-                    &tr::t(tr::Key::Enabled),
-                );
-                let rows: [(&str, &str, &str, Tone); 3] = [
-                    (
-                        &tr::t(tr::Key::SystemReadOnly),
-                        &tr::t(tr::Key::SystemReadOnlyDetail),
-                        &tr::t(tr::Key::ReadOnly),
-                        Tone::Ok,
-                    ),
-                    (
-                        &tr::t(tr::Key::AppWriteScope),
-                        &tr::t(tr::Key::AppWriteScopeDetail),
-                        &tr::t(tr::Key::Restricted),
-                        Tone::Ok,
-                    ),
-                    (
-                        &tr::t(tr::Key::AuditLog),
-                        &tr::t(tr::Key::AuditLogDetail),
-                        "",
-                        Tone::Neutral,
-                    ),
-                ];
-                for (index, (label, detail, badge, tone)) in rows.iter().enumerate() {
-                    let row = layout::row(guarantees, index as i32);
-                    if index > 0 {
-                        page.row_rule(&mut canvas, row);
-                    }
-                    page.row(&mut canvas, &mut self.text, row, label, detail);
-                    let right = row.control.x + row.control.width;
-                    if !badge.is_empty() {
-                        page.badge(
-                            &mut canvas,
-                            &mut self.text,
-                            right,
-                            row.rect.y + ROW_MID,
-                            badge,
-                            *tone,
-                        );
-                    }
-                }
-
-                // The design's example rows stand in for the user's records.
-                let apps = &self.sandbox.apps;
-                page.card(&mut canvas, second);
-                page.title(&mut canvas, &mut self.text, second, &tr::t(tr::Key::Apps));
-                page.title_note(&mut canvas, &mut self.text, second, &summary);
-                if apps.is_empty() {
-                    let row = layout::row(second, 0);
-                    page.row(
-                        &mut canvas,
-                        &mut self.text,
-                        row,
-                        &tr::t(tr::Key::NoAppSpaces),
-                        &tr::t(tr::Key::NoAppSpacesDetail),
-                    );
-                } else {
-                    for (index, app) in apps.iter().enumerate() {
-                        let row = layout::row(second, index as i32);
-                        let right = row.control.x + row.control.width;
-                        let action = app.action();
-                        self.regions.push((
-                            Region::from(widgets::Painter::switch_region(
-                                right,
-                                row.rect.y + ROW_MID,
-                            )),
-                            action.clone(),
-                        ));
-                        if row.rect.y + row.rect.height <= 0 || row.rect.y >= page_h {
-                            continue;
-                        }
-                        if index > 0 {
-                            page.row_rule(&mut canvas, row);
-                        }
-                        let policy = app.detail();
-                        page.row(&mut canvas, &mut self.text, row, app.id.as_str(), &policy);
-                        page.switch(
-                            &mut canvas,
-                            right,
-                            row.rect.y + ROW_MID,
-                            app.enabled,
-                            self.switches.position(action, app.enabled),
-                        );
-                    }
-                }
-
-                // Recent launches, in the design's note style under the cards.
-                let launches = &self.launches;
-                page.card(&mut canvas, third);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    third,
-                    &tr::t(tr::Key::RecentLaunches),
-                );
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    third,
-                    &tr::t(tr::Key::ArgsNotRecorded),
-                );
-                if launches.is_empty() {
-                    let row = layout::row(third, 0);
-                    page.row(
-                        &mut canvas,
-                        &mut self.text,
-                        row,
-                        &tr::t(tr::Key::NoAuditRecords),
-                        &tr::t(tr::Key::NoAuditRecordsDetail),
-                    );
-                } else {
-                    for (index, (id, program)) in launches.iter().enumerate() {
-                        let row = layout::row(third, index as i32);
-                        if index > 0 {
-                            page.row_rule(&mut canvas, row);
-                        }
-                        page.row(&mut canvas, &mut self.text, row, id, program);
-                    }
-                }
-
-                // The design's shield note: permissions are per surface.
-                let note_y = third.rect.y + third.rect.height + 10;
-                page.note(
-                    &mut canvas,
-                    &mut self.text,
-                    content_x,
-                    note_y,
-                    content_width,
-                    &tr::t(tr::Key::PermissionsNote),
-                );
-                self.reflow
-                    .paint_standard_body_scrollbar(&mut canvas, divider);
-                if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                    let visible = apps
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| {
-                            let row = layout::row(second, *index as i32).rect;
-                            row.y >= 0 && row.y + row.height <= page_h
-                        })
-                        .map(|(_, app)| format!("{}={}", app.id, app.enabled))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    eprintln!(
-                        "settings-permissions apps={} online={} row_height={} scroll={permissions_offset} visible={visible}",
-                        self.sandbox.total,
-                        self.sandbox.with_network,
-                        layout::ROW_H,
-                    );
-                }
-            }
+            Tab::Permissions => unreachable!("permissions always use reflow"),
             Tab::Updates => {
                 let update = &self.update;
                 // The design's 更新 page: three cards — the current image, the
@@ -5768,6 +5566,48 @@ impl App {
         // screenshot harness sets the same field through
         // AURORA_SETTINGS_HOVER.
         let (x, y) = self.page_pointer((event.x, event.y));
+        if self.tab == Tab::Permissions {
+            // A drag off a row must not grant a permission. Use the same
+            // resolved action for both ends, even if the list changed.
+            match event.kind {
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    let hit = self
+                        .regions
+                        .iter()
+                        .find(|(r, _)| r.contains(x, y))
+                        .map(|(_, a)| a);
+                    if let Some(
+                        action @ (Action::PermissionOpen(_)
+                        | Action::PermissionBack
+                        | Action::AppNetwork(_)
+                        | Action::AppScreenshot(_)),
+                    ) = hit
+                    {
+                        self.permission_view.pressed = Some(action.clone());
+                        self.permission_view.hover = Some(action.clone());
+                        return true;
+                    }
+                }
+                PointerEventKind::Release { button: 0x110, .. } => {
+                    if let Some(action) = self.permission_view.pressed.take() {
+                        if self
+                            .regions
+                            .iter()
+                            .any(|(r, a)| a == &action && r.contains(x, y))
+                        {
+                            self.keyboard_focus = None;
+                            self.nav_focused = false;
+                            self.activate_action(action, false);
+                        }
+                        return true;
+                    }
+                }
+                PointerEventKind::Leave { .. } | PointerEventKind::Axis { .. } => {
+                    self.permission_view.pressed = None
+                }
+                _ => {}
+            }
+        }
         if self.tab == Tab::Wallpaper {
             if self.paper.confirm.is_some() && matches!(event.kind, PointerEventKind::Axis { .. }) {
                 return true;
@@ -5808,6 +5648,15 @@ impl App {
         match &event.kind {
             PointerEventKind::Motion { .. } => {
                 let mut redraw = false;
+                if self.tab == Tab::Permissions {
+                    let hover = self
+                        .regions
+                        .iter()
+                        .find(|(region, _)| region.contains(x, y))
+                        .map(|(_, a)| a.clone());
+                    redraw = self.permission_view.hover != hover;
+                    self.permission_view.hover = hover;
+                }
                 if self.tab == Tab::Accounts {
                     let hover = self.regions.iter().find_map(|(region, action)| {
                         if let Action::Account(control) = action
@@ -5856,7 +5705,8 @@ impl App {
                 return redraw;
             }
             PointerEventKind::Leave { .. } => {
-                return self.language_hover.take().is_some()
+                return self.permission_view.hover.take().is_some()
+                    || self.language_hover.take().is_some()
                     || self.resolution.hovered.take().is_some();
             }
             PointerEventKind::Axis { vertical, .. } => {
@@ -5891,7 +5741,7 @@ impl App {
                     if x < f64::from(SIDEBAR) {
                         self.reflow.scroll_standard_nav(delta)
                     } else {
-                        self.tab == Tab::Permissions && self.reflow.scroll_body(delta)
+                        false
                     }
                 };
             }
@@ -5906,12 +5756,7 @@ impl App {
         let action = self
             .regions
             .iter()
-            .find(|(region, action)| {
-                region.contains(x, y)
-                    && (!matches!(action, Action::AppNetwork(_) | Action::AppScreenshot(_))
-                        || self.uses_reflow()
-                        || (0.0..f64::from(layout::REFERENCE.1)).contains(&y))
-            })
+            .find(|(region, _)| region.contains(x, y))
             .map(|(_, action)| action.clone());
         if self.text_size_menu.is_some() && !matches!(action, Some(Action::SetTextSize(_))) {
             self.text_size_menu = None;
@@ -6445,12 +6290,37 @@ impl App {
                 }
                 return;
             }
+            Action::PermissionOpen(id) => {
+                if self.sandbox.apps.iter().any(|a| a.id == id) {
+                    self.permission_view.launches = load_recent_launches(&id);
+                    self.permission_view.selected = Some(id.clone());
+                    self.permission_view.hover = None;
+                    self.reflow.enter_detail();
+                    self.keyboard_focus = keyboard.then_some(Action::AppNetwork(id));
+                }
+                return;
+            }
+            Action::PermissionBack => {
+                if let Some(id) = self.permission_view.selected.take() {
+                    self.permission_view.hover = None;
+                    self.reflow.leave_detail();
+                    self.keyboard_focus = Some(Action::PermissionOpen(id));
+                }
+                return;
+            }
             Action::AppScreenshot(id) => {
-                if let Some(row) = self.sandbox.apps.iter().find(|r| {
-                    r.id == id && matches!(r.permission, SandboxPermission::Screenshot { .. })
-                }) && let SandboxPermission::Screenshot { path, generation } = &row.permission
+                if let Some(ScreenshotAccess {
+                    path,
+                    generation,
+                    enabled,
+                }) = self
+                    .sandbox
+                    .apps
+                    .iter()
+                    .find(|app| app.id == id)
+                    .and_then(|app| app.screenshot.as_ref())
                     && let Err(err) =
-                        aurora_appd::screenshot_grants::set(&id, path, generation, !row.enabled)
+                        aurora_appd::screenshot_grants::set(&id, path, generation, !enabled)
                 {
                     eprintln!("updating screenshot policy for {id} failed: {err:#}");
                 }
@@ -7211,9 +7081,7 @@ impl App {
                 }
             }
         }
-        if (self.uses_reflow() || self.tab == Tab::Permissions)
-            && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
-        {
+        if self.uses_reflow() && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down) {
             let page = self.height.saturating_sub(32) as i32;
             let delta = if event.keysym == Keysym::Page_Up {
                 -page
@@ -7237,6 +7105,13 @@ impl App {
         {
             self.keyboard_focus = Some(Action::DefaultOpen(index));
             self.reflow.reveal = true;
+            return true;
+        }
+        if self.tab == Tab::Permissions
+            && self.permission_view.selected.is_some()
+            && matches!(event.keysym, Keysym::Escape | Keysym::BackSpace)
+        {
+            self.activate_action(Action::PermissionBack, true);
             return true;
         }
         if event.keysym == Keysym::Escape {
@@ -7287,7 +7162,9 @@ impl AuroraApp for App {
         // UF36: in-place content-only cross-fade on tab switch (keeps sidebar
         // and window chrome completely stationary with zero vertical jump) +
         // collapsible About drawer reveal.
-        let (page_gen, _) = self.page_transition.observe(self.tab, 0);
+        let (page_gen, _) = self
+            .page_transition
+            .observe((self.tab, self.permission_view.selected.clone()), 0);
         let theme = aurora_common::theme::Theme::from(&self.settings);
         let w = self.width.max(1) as i32;
         let h = self.height.max(1) as i32;
@@ -7359,6 +7236,19 @@ impl AuroraApp for App {
         if !event.pressed {
             return;
         }
+        if self.tab == Tab::Permissions
+            && event.repeat
+            && matches!(
+                event.keysym,
+                Keysym::Return
+                    | Keysym::KP_Enter
+                    | Keysym::space
+                    | Keysym::Escape
+                    | Keysym::BackSpace
+            )
+        {
+            return;
+        }
         self.modifiers = event.modifiers;
         if self.handle_key(event) {
             if let Some(text) = self.pending_copy.take() {
@@ -7380,7 +7270,7 @@ impl AuroraApp for App {
         }
         if self.tab == Tab::Permissions {
             self.sandbox = load_sandbox_summary();
-            self.launches = load_recent_launches();
+            self.permission_view.refresh(&self.sandbox);
             ctx.request_redraw();
         }
     }
@@ -7390,6 +7280,9 @@ impl AuroraApp for App {
     }
 
     fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        if self.permission_view.pressed.take().is_some() {
+            ctx.request_redraw();
+        }
         self.drag_range = None;
         self.drag_sound = None;
         if self.keyboard_focus == Some(Action::KeyTest) {

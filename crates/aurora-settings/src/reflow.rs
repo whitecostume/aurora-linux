@@ -39,6 +39,7 @@ const FOCUS_MARGIN: i32 = 6;
 pub struct View {
     nav: Scroll,
     body: Scroll,
+    list_offset: i32,
     pub reveal: bool,
 }
 
@@ -47,6 +48,7 @@ impl Default for View {
         Self {
             nav: Scroll::default(),
             body: Scroll::default(),
+            list_offset: 0,
             reveal: true,
         }
     }
@@ -106,22 +108,14 @@ impl View {
         self.body.move_by(delta)
     }
 
-    pub fn fit_standard_body(&mut self, extent: i32, height: i32, target: Option<Rect>) -> i32 {
-        self.body.fit(extent, height, target);
-        self.body.offset
+    pub fn enter_detail(&mut self) {
+        self.list_offset = self.body.offset;
+        self.reset_body();
     }
 
-    pub fn paint_standard_body_scrollbar(&self, canvas: &mut GpuPainter, divider: TextColor) {
-        if let Some((top, height)) = self.body.thumb(canvas.height) {
-            canvas.fill_rounded_rect(
-                (canvas.width - layout::WINDOW_BORDER - layout::CONTENT_SCROLL_W) as f32,
-                top as f32,
-                layout::CONTENT_SCROLL_W as f32,
-                height as f32,
-                layout::CONTENT_SCROLL_RADIUS,
-                divider,
-            );
-        }
+    pub fn leave_detail(&mut self) {
+        self.body.offset = self.list_offset;
+        self.reveal = true;
     }
 
     pub fn fit_standard_nav(&mut self, extent: i32, height: i32, target: Option<Region>) -> i32 {
@@ -1248,13 +1242,6 @@ impl App {
             _ => None,
         };
         let system = match self.tab {
-            Tab::Permissions => Some(connections::SystemPage::permissions(
-                &mut paint,
-                &mut body,
-                bounds,
-                &self.sandbox,
-                &self.launches,
-            )),
             Tab::Updates => Some(connections::SystemPage::updates(
                 &mut paint,
                 &mut body,
@@ -1365,7 +1352,7 @@ impl App {
                     &mut body,
                     bounds,
                     (&self.machine, &self.update),
-                    self.sandbox.total,
+                    self.sandbox.apps.len(),
                     width + 2 <= COMPACT_WIDTH,
                     self.about_subpage,
                 ),
@@ -1387,12 +1374,34 @@ impl App {
                     width + 2 <= COMPACT_WIDTH,
                     self.keyboard_focus.as_ref(),
                 ),
+            Tab::Permissions => {
+                let (page, controls) = crate::permissions::Page {
+                    apps: &self.sandbox.apps,
+                    view: &self.permission_view,
+                    icons: &mut self.icon_cache,
+                    theme,
+                    text: paint.text,
+                    scale,
+                    output_scale: self.output_scale,
+                    focus: self.keyboard_focus.as_ref(),
+                }
+                .layout(bounds.width);
+                for (name, action) in controls {
+                    let r = page.rect(&name).expect("named permission control");
+                    body.control(
+                        rect(bounds.x + r.left, bounds.y + r.top, r.width(), r.height()),
+                        action,
+                    );
+                }
+                body.extent =
+                    bounds.y + page.root.bounds.height() + paint.px(layout::CONTENT_PAD_Y);
+                self.device_overlay = Some(page.root);
+            }
             Tab::Accessibility
             | Tab::Accounts
             | Tab::Bluetooth
             | Tab::Defaults
             | Tab::Network
-            | Tab::Permissions
             | Tab::Updates => {}
             Tab::Language => paint.language(
                 &mut body,
@@ -1726,8 +1735,8 @@ impl App {
                 }
                 Tab::Permissions => eprintln!(
                     "settings-permissions spaces={} launches={}",
-                    self.sandbox.total,
-                    self.launches.len()
+                    self.sandbox.apps.len(),
+                    self.permission_view.launches.len()
                 ),
                 Tab::Updates => eprintln!(
                     "settings-updates phase={} progress={:.2} available={} dark={} accent={} reduce_motion={} reduce_transparency={}",
@@ -1812,6 +1821,8 @@ impl App {
                     Action::LockUsers => "lock-users".into(),
                     Action::LockAuto => "lock-power".into(),
                     Action::AppScreenshot(id) => format!("app-screenshot-{id}"),
+                    Action::PermissionBack => "permission-back".into(),
+                    Action::PermissionOpen(id) => format!("permission-open-{id}"),
                     Action::AppNetwork(id) => self
                         .sandbox
                         .apps

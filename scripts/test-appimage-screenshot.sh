@@ -62,8 +62,8 @@ for action in deny once always saved revoke revoked enable enabled replaced; do
     options=(--test-place 96,96 --test-click-frame 150)
     case "$action" in
         revoke|enable)
-            # settings.html bindPermissions, second 44px row in the Apps card.
-            options=(--test-place 95,43 --test-click-frame 175 --test-click 1131,482
+            # Open the only application before touching the screenshot row.
+            options=(--test-place 95,43 --test-click-frame 140 --test-click 530,205 --test-click 1080,315
                      --screenshot-frame 275 --screenshot "$out/$action.png");;
         once) options+=(--test-click 369,289);;
         always) options+=(--test-click 473,289);;
