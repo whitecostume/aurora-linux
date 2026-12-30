@@ -219,6 +219,14 @@ pub const DESKTOP_PATTERNS: [&str; 3] = [
     "share/applications/*.desktop",
 ];
 
+pub const SYSTEM_WRAPPER_FILES: [&str; 2] = ["wechat-payload.sha256", "install-apparmor.sh"];
+
+pub fn has_system_wrapper(root: &Path) -> bool {
+    SYSTEM_WRAPPER_FILES
+        .iter()
+        .all(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|metadata| metadata.is_file()))
+}
+
 pub fn read_desktop(root: &Path) -> Result<String> {
     read_desktop_with_id(root).map(|(_, text)| text)
 }

@@ -82,6 +82,39 @@ with socket.socket(socket.AF_UNIX) as listener:
 os.unlink(path)
 PY
 
+# The WeChat system wrapper needs disk-backed scratch for both the archive
+# and its unpacked contents. A mismatched digest must still stop execution.
+mkdir "$tmp/WeChat" "$tmp/WeChatPayload"
+cat >"$tmp/WeChatPayload/wechat" <<'SH'
+#!/bin/sh
+case "$APPDIR" in /run/app/tmp/*/app) ;; *) exit 1 ;; esac
+printf 'WeChat payload ran\n'
+SH
+chmod 755 "$tmp/WeChatPayload/wechat"
+tar -C "$tmp/WeChatPayload" -cf "$tmp/WeChat/wechat-payload.tar" .
+printf '#!/bin/sh\nexit 1\n' >"$tmp/WeChat/AppRun"
+cp "$tmp/WeChat/AppRun" "$tmp/WeChat/install-apparmor.sh"
+chmod 755 "$tmp/WeChat/AppRun"
+sha256sum <"$tmp/WeChat/wechat-payload.tar" | cut -d ' ' -f 1 >"$tmp/WeChat/wechat-payload.sha256"
+for variant in valid mismatch; do
+    if [[ "$variant" == mismatch ]]; then
+        printf '%064d\n' 0 >"$tmp/WeChat/wechat-payload.sha256"
+    fi
+    mksquashfs "$tmp/WeChat" "$tmp/wechat-$variant.squashfs" \
+        -noappend -no-progress -processors 1 -all-root >/dev/null
+    cat "$runtime" "$tmp/wechat-$variant.squashfs" >"$tmp/Renamed-$variant.AppImage"
+    "$bin/aurora-appimage" install "$tmp/Renamed-$variant.AppImage" >/dev/null
+done
+"$bin/aurora-appd" app-image --id renamed-valid >"$tmp/wechat-valid.log" 2>&1
+grep -qx 'WeChat payload ran' "$tmp/wechat-valid.log"
+printf '{}\n' >"$XDG_DATA_HOME/aurora/appimages/Renamed-mismatch.json"
+if "$bin/aurora-appd" app-image --id renamed-mismatch >"$tmp/wechat-mismatch.log" 2>&1; then
+    echo 'WeChat launched with a mismatched payload digest' >&2
+    exit 1
+fi
+grep -q 'WeChat payload checksum does not match' "$tmp/wechat-mismatch.log"
+! grep -qx 'WeChat payload ran' "$tmp/wechat-mismatch.log" || exit 1
+
 mkdir "$tmp/AppDir"
 # AppRun itself is an existing real GUI client. This ensures the upstream
 # runtime must extract and execute the image to make a Wayland connection.
@@ -110,6 +143,39 @@ RUST_LOG=aurora_comp=info "$bin/aurora-comp" --no-xwayland --backend headless \
 comp_pid=$!
 wait_for_socket "$WAYLAND_DISPLAY"
 wait_for_socket aurora-control.sock
+
+# A menu launch can fall back only inside an active private X11 bridge.
+mkdir "$tmp/Browser"
+cat >"$tmp/Browser/AppRun" <<'SH'
+#!/bin/sh
+echo "$*" >>"$HOME/attempts"
+if [ "${1:-}" = --ozone-platform=wayland ]; then
+    echo "GPU process isn't usable. Goodbye." >&2
+    exit 133
+fi
+if [ "$#" -eq 0 ]; then
+    echo "[4:FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:417] GPU process isn't usable. Goodbye." >&2
+    exit 133
+fi
+test "$DISPLAY" = unix/:0
+SH
+chmod 755 "$tmp/Browser/AppRun"
+mksquashfs "$tmp/Browser" "$tmp/browser.squashfs" -noappend -no-progress -processors 1 -all-root >/dev/null
+cat "$runtime" "$tmp/browser.squashfs" >"$tmp/Browser.AppImage"
+"$bin/aurora-appimage" install "$tmp/Browser.AppImage" >/dev/null
+attempts="$XDG_DATA_HOME/aurora/apps/browser/home/attempts"
+result=0
+"$bin/aurora-appd" app-image --id browser >"$tmp/browser.log" 2>&1 || result=$?
+grep -q "GPU process isn't usable" "$tmp/browser.log"
+if [[ -x /usr/bin/xwayland-satellite && -x /usr/bin/Xwayland ]]; then
+    [[ $result == 0 && $(wc -l <"$attempts") == 2 ]]
+    [[ $(tail -1 "$attempts") == '--ozone-platform=x11 --disable-gpu --disable-accelerated-video-decode --disable-accelerated-video-encode' ]]
+else
+    [[ $result == 133 && $(wc -l <"$attempts") == 1 ]]
+fi
+result=0
+"$bin/aurora-appd" app-image --id browser -- --ozone-platform=wayland >"$tmp/explicit.log" 2>&1 || result=$?
+[[ $result == 133 && $(tail -1 "$attempts") == --ozone-platform=wayland ]]
 APPDIR=/host/poison LD_LIBRARY_PATH=/host/poison "$bin/aurora-appd" app-image --id westonsmoke >"$tmp/app.log" 2>&1 &
 app_pid=$!
 wait_for_log "$tmp/comp.log" 'mapped window' 150

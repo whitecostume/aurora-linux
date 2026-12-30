@@ -840,6 +840,7 @@ struct App {
     control_pending: Vec<control::Pending>,
     live_perf: live_perf::LivePerf,
     perf_osd: Option<perf_osd::PerfOsd>,
+    capture_owner: Option<(WlSurface, Instant)>,
     pending_screenshot: Option<(PathBuf, UnixStream)>,
     snap_preview: snap_preview::SnapPreview,
     closing_windows: Vec<ClosingWindow>,
@@ -1357,6 +1358,7 @@ fn setup_session_with_outputs(
         perf_osd: (aurora_common::DEVELOPMENT_IMAGE
             && std::env::var_os("AURORA_PERF_OSD").as_deref() != Some(std::ffi::OsStr::new("0")))
         .then(perf_osd::PerfOsd::new),
+        capture_owner: None,
         pending_screenshot: None,
         snap_preview: snap_preview::SnapPreview::default(),
         closing_windows: Vec::new(),

@@ -213,17 +213,18 @@ fn load_sandbox_summary() -> SandboxSummary {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| id.to_string());
         let icon = entry.and_then(|e| registry.app_icon_path(e, 64));
-        let screenshot = entry.and_then(|e| {
-            let aurora_apps::AppSource::AppImage { path } = &e.source else {
-                return None;
+        let screenshot = (|| {
+            let path = match entry.map(|e| &e.source) {
+                Some(aurora_apps::AppSource::AppImage { path }) => path.clone(),
+                _ => aurora_appd::capture_compat::installed(&id, Default::default())?,
             };
-            let generation = aurora_appd::screenshot_grants::generation(path).ok()?;
+            let generation = aurora_appd::screenshot_grants::generation(&path).ok()?;
             Some(ScreenshotAccess {
                 enabled: aurora_appd::screenshot_grants::matches(&settings, &id, &generation),
-                path: path.clone(),
+                path,
                 generation,
             })
-        });
+        })();
         apps.push(SandboxApp {
             id,
             name,

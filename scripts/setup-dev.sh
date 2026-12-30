@@ -16,7 +16,7 @@ DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq \
     libinput-dev libudev-dev libseat-dev libpixman-1-dev libsystemd-dev \
     libpipewire-0.3-dev libspa-0.2-dev \
     libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
-    libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+    libx11-dev libxext-dev libpng-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
     libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
     libpam0g-dev \
     libvulkan1 mesa-vulkan-drivers vulkan-tools imagemagick \

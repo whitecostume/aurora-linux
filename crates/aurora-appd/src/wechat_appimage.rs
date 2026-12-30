@@ -12,20 +12,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use aurora_appd::APPIMAGE_PAYLOAD;
 use aurora_apps::appimage;
+use aurora_common::trust::sha256_file;
 
 const MANIFEST: &str = "wechat-payload.sha256";
 const ARCHIVE: &str = "wechat-payload.tar";
-
-pub fn is_wechat(id: &str, name: &str) -> bool {
-    // The official desktop entry can localize Name (for example to 微信).
-    // Its stable install stem still identifies the package before inspection.
-    let id = id.to_ascii_lowercase();
-    name.eq_ignore_ascii_case("wechat")
-        || id == "wechat"
-        || id == "wechatlinux"
-        || id.starts_with("wechatlinux_")
-        || id.starts_with("wechatlinux-")
-}
 
 pub fn has_system_wrapper(path: &Path) -> Result<bool> {
     let mut image = OpenOptions::new()
@@ -43,18 +33,18 @@ pub fn has_system_wrapper(path: &Path) -> Result<bool> {
         &image,
         payload,
         &root,
-        &[MANIFEST, "install-apparmor.sh"],
+        &appimage::SYSTEM_WRAPPER_FILES,
         || false,
     )?;
-    Ok([MANIFEST, "install-apparmor.sh"]
-        .iter()
-        .all(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|metadata| metadata.is_file())))
+    Ok(appimage::has_system_wrapper(&root))
 }
 
 /// Runs after bubblewrap mounts the single package and installs seccomp. Any
 /// scratch files and processes belong to this launch's private namespace.
 pub fn run(arguments: &[OsString]) -> Result<()> {
-    let scratch = tempfile::tempdir_in("/tmp")?;
+    // Appd sets TMPDIR to the app's disk-backed runtime. The archive and its
+    // unpacked tree can otherwise exhaust the sandbox's private tmpfs.
+    let scratch = tempfile::tempdir().context("creating WeChat scratch in the app runtime")?;
     let status = Command::new(APPIMAGE_PAYLOAD)
         .args(["--appimage-extract", "wechat-payload.*"])
         .current_dir(scratch.path())
@@ -72,9 +62,9 @@ pub fn run(arguments: &[OsString]) -> Result<()> {
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "WeChat payload checksum has an invalid format"
     );
-    let checksum = Command::new("sha256sum").arg(&archive).output()?;
+    let checksum = sha256_file(&archive).context("reading the extracted WeChat payload")?;
     ensure!(
-        checksum.status.success() && checksum.stdout.starts_with(digest.as_bytes()),
+        checksum.eq_ignore_ascii_case(digest),
         "WeChat payload checksum does not match"
     );
 
@@ -104,16 +94,4 @@ pub fn run(arguments: &[OsString]) -> Result<()> {
         .context("running the WeChat payload")?;
     scratch.close()?;
     exit(status.code().unwrap_or(1));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_wechat;
-
-    #[test]
-    fn the_official_wechat_stem_works_with_a_localized_name() {
-        assert!(is_wechat("wechatlinux_x86_64", "微信"));
-        assert!(is_wechat("WeChatLinux-aarch64", "微信"));
-        assert!(!is_wechat("wechatlinuxhelper", "Helper"));
-    }
 }

@@ -142,6 +142,8 @@ WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id 
 [[ "$(tail -1 "$FAKE_ARGS")" == com.visualstudio.code ]]
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code -- --ozone-platform=x11
 [[ "$(tail -2 "$FAKE_ARGS")" == $'com.visualstudio.code\n--ozone-platform=x11' ]]
+WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.deepseek.harness
+[[ "$(tail -1 "$FAKE_ARGS")" == com.deepseek.harness ]]
 
 # Pass the selected file through the Flatpak document portal as exactly one
 # argument, even if its name contains whitespace or resembles an option.

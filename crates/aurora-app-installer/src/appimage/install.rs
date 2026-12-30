@@ -221,7 +221,10 @@ pub fn install(
         eprintln!("note: could not read metadata ({error}); using the filename");
         super::PayloadMetadata {
             icon_source: super::dir_icon(&root),
-            ..Default::default()
+            manifest: aurora_apps::AppImageManifest {
+                has_system_wrapper: Some(appimage::has_system_wrapper(&root)),
+                ..Default::default()
+            },
         }
     });
     let mut manifest = metadata.manifest;
@@ -358,6 +361,8 @@ fn extract(
             desktop,
             themed_desktop,
             portable_desktop,
+            appimage::SYSTEM_WRAPPER_FILES[0],
+            appimage::SYSTEM_WRAPPER_FILES[1],
             "*.png",
             "*.svg",
             ".DirIcon",

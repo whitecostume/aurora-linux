@@ -67,7 +67,7 @@ jobs:
             libinput-dev libudev-dev libseat-dev libpixman-1-dev libsystemd-dev \
             libpipewire-0.3-dev libspa-0.2-dev \
             libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
-            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libx11-dev libxext-dev libpng-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
             dbus-daemon dbus-user-session libglib2.0-bin apparmor-profiles bubblewrap xdg-dbus-proxy iproute2 \
             fuse3 xdg-desktop-portal pipewire pipewire-bin \
             libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \

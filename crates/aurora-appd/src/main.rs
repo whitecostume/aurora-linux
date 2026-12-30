@@ -16,6 +16,7 @@ use aurora_apps::{AppSource, Registry, appimage, appimage_dir, read_appimage_man
 use aurora_common::trust::SignedBinary;
 use clap::{Parser, Subcommand};
 
+mod appimage_fallback;
 mod appimage_x11;
 mod autostart;
 mod glycin;
@@ -342,6 +343,7 @@ fn main() -> Result<()> {
             arguments,
             file,
             aurora_appd::FlatpakTarget {
+                capture: None,
                 user,
                 system,
                 arch: arch.as_deref(),
@@ -378,9 +380,10 @@ fn main() -> Result<()> {
         } => {
             let marker = take_exec_result(exec_result.as_deref());
             let (program, args) = command.split_first().context("missing payload")?;
-            let mut payload = appimage_x11::payload_command(program, args)?;
-            let status = lifetime::run(&mut payload).inspect_err(|err| {
-                report_exec_error(err, marker.as_ref());
+            let status = appimage_fallback::supervise(program, args).inspect_err(|err| {
+                if let Some(error) = err.downcast_ref::<std::io::Error>() {
+                    report_exec_error(error, marker.as_ref());
+                }
             })?;
             exit(lifetime::exit_code(status))
         }
@@ -599,7 +602,12 @@ fn run_appimage(id: &str, arguments: Vec<OsString>) -> Result<()> {
         bail!("installed AppImage {} is not executable", path.display());
     }
     check_architecture(id, compatibility::elf_issue(&image))?;
-    if wechat_appimage::is_wechat(id, &entry.name) && wechat_appimage::has_system_wrapper(path)? {
+    let manifest = read_appimage_manifest(path);
+    let wrapped = manifest
+        .as_ref()
+        .and_then(|metadata| metadata.has_system_wrapper)
+        .unwrap_or_else(|| wechat_appimage::has_system_wrapper(path).unwrap_or(false));
+    if wrapped {
         let mut command = vec![
             "/run/aurora-exec".into(),
             "wechat-payload".into(),
@@ -612,7 +620,7 @@ fn run_appimage(id: &str, arguments: Vec<OsString>) -> Result<()> {
     // Some Electron packages explicitly rely on the outer application
     // sandbox in their desktop entry. Forward that option to AppRun only
     // after appd has installed the filesystem, namespace and seccomp policy.
-    let no_sandbox = read_appimage_manifest(path)
+    let no_sandbox = manifest
         .and_then(|manifest| manifest.app_run_no_sandbox)
         .unwrap_or_else(|| appimage::legacy_app_run_no_sandbox(path).unwrap_or(false));
     if no_sandbox && !arguments.iter().any(|arg| arg == "--no-sandbox") {
@@ -676,6 +684,9 @@ fn run(
     );
     if let Some(proxy) = dbus_proxy.as_ref() {
         sandbox.set_bus_socket(Some(proxy.socket().to_path_buf()));
+        if policy.wayland && appimage.is_some() && let Err(err)=sandbox.enable_capture_compat() {
+            eprintln!("capture compatibility unavailable: {err:#}");
+        }
     }
     eprintln!(
         "aurora-appd: launching {} with app space {} ({}, signature {})",
@@ -828,6 +839,15 @@ fn run_flatpak(
         space.root().display(),
         resolved.signature.label()
     );
+    let capture =
+        aurora_appd::capture_compat::flatpak(&id, &resolved.policy, target).unwrap_or_else(|err| {
+            eprintln!("capture compatibility unavailable: {err:#}");
+            None
+        });
+    let target = aurora_appd::FlatpakTarget {
+        capture: capture.as_ref(),
+        ..target
+    };
     let mut command = flatpak_command(&id, &resolved.policy, &arguments, file.as_deref(), target);
     if network_consent::enabled(&resolved) {
         let managed = aurora_appd::isolated_flatpak_command(
@@ -838,6 +858,7 @@ fn run_flatpak(
             target,
         );
         if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true, None)? {
+            drop(capture);
             report_crash(&id, status);
             match status.code() {
                 Some(code) => exit(code),
@@ -848,6 +869,7 @@ fn run_flatpak(
     let status = command
         .status()
         .with_context(|| format!("starting flatpak app {id}"))?;
+    drop(capture);
     report_crash(&id, status);
     match status.code() {
         Some(code) => exit(code),

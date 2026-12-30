@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 mod gpu;
 pub mod ime_engine;
+pub mod capture_compat;
 pub mod screenshot_grants;
 pub mod sni_gate;
 
@@ -665,11 +666,7 @@ fn spawn_xdg_dbus_proxy(
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFile@/org/freedesktop/portal/desktop")
                 .arg("--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/*");
         }
-        // Identify the launch on the host proxy, never from the message body.
-        command.env("AURORA_CAPTURE_ID", id.as_str())
-            .env("AURORA_CAPTURE_IMAGE", image)
-            .env("AURORA_CAPTURE_GENERATION", screenshot_grants::generation(image)?)
-            .arg("--call=org.freedesktop.impl.portal.desktop.aurora=org.aurora.AppImageScreenshot.Capture@/org/freedesktop/portal/desktop");
+        capture_method(&mut command, id, image)?;
         command
             .arg("--talk=org.kde.StatusNotifierWatcher")
             .arg("--see=org.kde.StatusNotifierWatcher")
@@ -689,6 +686,20 @@ fn spawn_xdg_dbus_proxy(
         command.arg(format!("--talk={name}"));
         command.arg(format!("--see={name}"));
     }
+    start_proxy(command, socket)
+}
+
+fn capture_method(command: &mut Command, id: &AppId, image: &Path) -> Result<()> {
+    // Identify the launch on the host proxy, never from the message body.
+    command.env("AURORA_CAPTURE_ID", id.as_str())
+            .env("AURORA_CAPTURE_IMAGE", image)
+            .env("AURORA_CAPTURE_GENERATION", screenshot_grants::generation(image)?)
+            .arg("--call=org.freedesktop.impl.portal.desktop.aurora=org.aurora.AppImageScreenshot.Capture@/org/freedesktop/portal/desktop")
+            .arg("--call=org.freedesktop.impl.portal.desktop.aurora=org.aurora.AppImageScreenshot.CaptureSelection@/org/freedesktop/portal/desktop");
+    Ok(())
+}
+
+fn start_proxy(mut command: Command, socket: &Path) -> Result<Child> {
     command.stdout(Stdio::null()).stderr(Stdio::null());
     child_lifetime(&mut command);
     let mut child = command.spawn().context("starting xdg-dbus-proxy")?;
@@ -1187,6 +1198,7 @@ pub const APPIMAGE_PAYLOAD: &str = "/app/payload.AppImage";
 
 /// A fully described sandbox invocation.
 pub struct Sandbox {
+    capture_compat: Option<tempfile::TempDir>,
     space: AppSpace,
     policy: AppPolicy,
     managed_network: bool,
@@ -1216,6 +1228,7 @@ impl Sandbox {
         Self {
             space,
             policy,
+            capture_compat: None,
             managed_network: false,
             host_runtime,
             bus_socket,
@@ -1233,6 +1246,7 @@ impl Sandbox {
         let host_runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         Self {
             space,
+            capture_compat: None,
             managed_network: false,
             policy: AppPolicy {
                 network: false,
@@ -1535,6 +1549,12 @@ impl Sandbox {
         }
 
         let desktop_tools = appimage.is_some() && self.bus_socket.is_some() && self.policy.wayland;
+        if desktop_tools && let Some(dir) = &self.capture_compat {
+            command
+                .arg("--ro-bind")
+                .arg(dir.path())
+                .arg("/run/aurora-capture");
+        }
         if desktop_tools {
             for tool in ["grim", "xdg-open"] {
                 command.args([
@@ -1758,6 +1778,7 @@ pub fn launch_scope(key: &str, appd_pid: u32) -> String {
 /// Select the installed ref while resolving policy by the application ID.
 #[derive(Clone, Copy, Default)]
 pub struct FlatpakTarget<'a> {
+    pub capture: Option<&'a capture_compat::FlatpakCapture>,
     pub user: bool,
     pub system: bool,
     pub arch: Option<&'a str>,
@@ -1882,6 +1903,9 @@ fn build_flatpak_command_with_drm(
     }
     if file.is_some() {
         command.arg("--file-forwarding");
+    }
+    if policy.wayland && let Some(capture)=target.capture {
+        capture.options(&mut command);
     }
     command.arg("--env=XDG_CURRENT_DESKTOP=Aurora");
     if gpu::prefer_wgpu_vulkan(policy.wayland, wgpu_backend, drm_sysfs) {

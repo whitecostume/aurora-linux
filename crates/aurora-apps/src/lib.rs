@@ -1297,6 +1297,9 @@ pub struct AppImageManifest {
     /// Absent in manifests written before the installer read AppRun options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_run_no_sandbox: Option<bool>,
+    /// Older installations need a structural probe at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_system_wrapper: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -251,6 +251,7 @@ fn read_extracted(root: &Path) -> Result<PayloadMetadata> {
             version: entry.version,
             startup_wm_class: entry.startup_wm_class,
             app_run_no_sandbox: Some(aurora_apps::appimage::app_run_no_sandbox(&text)),
+            has_system_wrapper: Some(aurora_apps::appimage::has_system_wrapper(root)),
         },
         icon_source,
     })

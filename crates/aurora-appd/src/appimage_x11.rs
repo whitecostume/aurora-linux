@@ -67,6 +67,12 @@ pub fn run(command: &[OsString]) -> Result<ExitStatus> {
     // Try only Unix sockets. In particular libxcb must not fall back to TCP
     // when the private X server has yet to start.
     payload.env("DISPLAY", "unix/:0");
+    // Only the payload using this private X server needs Xlib compatibility.
+    // The satellite, Xwayland and the outer sandbox supervisor stay untouched.
+    if Path::new("/run/aurora-capture/x11-capture.so").is_file() {
+        payload.env("LD_PRELOAD","/run/aurora-capture/x11-capture.so")
+            .env("AURORA_CAPTURE_IO","/run/aurora-capture/capture-io.so");
+    }
     let mut payload = payload.spawn().context("starting the AppImage payload")?;
     server.wait(listener, &mut payload)
 }
