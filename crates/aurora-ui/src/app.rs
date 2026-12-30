@@ -281,6 +281,7 @@ pub struct AppContext<'a> {
     animator: &'a mut Animator,
     ime: &'a mut TextInputSession,
     dirty: &'a mut bool,
+    frame_redraw: &'a mut bool,
     exit: &'a mut bool,
     pending_copy: &'a mut Option<(String, Option<u32>)>,
     pending_paste: &'a mut bool,
@@ -483,6 +484,12 @@ impl<'a> AppContext<'a> {
 
     pub fn request_redraw(&mut self) {
         *self.dirty = true;
+    }
+
+    /// Coalesce continuous input before drawing and wait for the compositor
+    /// to accept another frame. Discrete actions can still redraw immediately.
+    pub fn request_frame_redraw(&mut self) {
+        *self.frame_redraw = true;
     }
 
     pub fn request_exit(&mut self) {
@@ -801,6 +808,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         app_size: (init_w, init_h),
         last_configure: (None, None),
         dirty: true,
+        frame_redraw: false,
         exit: false,
         pending_copy: None,
         pending_paste: false,
@@ -900,7 +908,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         // every serial, but only the newest geometry is useful for this frame.
         if !runner.exit
             && runner.configured
-            && runner.dirty
+            && (runner.dirty || (runner.frame_redraw && !runner.frame_pending))
             && !(runner.resizing && runner.frame_pending)
         {
             runner.present()?;
@@ -960,6 +968,7 @@ struct Runner<A: AuroraApp> {
     app_size: (i32, i32),
     last_configure: (Option<NonZeroU32>, Option<NonZeroU32>),
     dirty: bool,
+    frame_redraw: bool,
     exit: bool,
     pending_copy: Option<(String, Option<u32>)>,
     pending_paste: bool,
@@ -985,6 +994,7 @@ impl<A: AuroraApp> Runner<A> {
             animator: &mut self.animator,
             ime: &mut self.ime,
             dirty: &mut self.dirty,
+            frame_redraw: &mut self.frame_redraw,
             exit: &mut self.exit,
             pending_copy: &mut self.pending_copy,
             pending_paste: &mut self.pending_paste,
@@ -1096,7 +1106,7 @@ impl<A: AuroraApp> Runner<A> {
 
     fn next_dispatch_timeout(&self) -> Duration {
         let idle = self.app.tick_timeout(self.config.tick_interval);
-        if self.is_animating() || (self.resizing && self.dirty) {
+        if self.is_animating() || self.frame_redraw || (self.resizing && self.dirty) {
             if self.frame_pending {
                 let remaining = self
                     .frame_deadline
@@ -1113,6 +1123,7 @@ impl<A: AuroraApp> Runner<A> {
 
     fn present(&mut self) -> Result<()> {
         let configured = std::mem::take(&mut self.configure_pending);
+        let frame_redraw = std::mem::take(&mut self.frame_redraw);
         let size = (self.width, self.height);
         if self.app_size != size {
             self.app_size = size;
@@ -1128,7 +1139,8 @@ impl<A: AuroraApp> Runner<A> {
             self.pressed_control.as_deref(),
         );
         self.animator.end_frame();
-        let requested_frame = (self.is_animating() || self.resizing) && !self.frame_pending;
+        let requested_frame =
+            (self.is_animating() || self.resizing || frame_redraw) && !self.frame_pending;
         if requested_frame {
             let surface = self.window.wl_surface();
             surface.frame(&self.qh, surface.clone());

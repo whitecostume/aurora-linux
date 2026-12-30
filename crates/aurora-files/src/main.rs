@@ -231,6 +231,7 @@ fn main() -> Result<()> {
         pending_click: None,
         last_click: None,
         marquee: None,
+        available_space: None,
         home: env::var_os("HOME").map(PathBuf::from),
         hook_applied: false,
         test_drop: env::var("AURORA_FILES_DRAG").ok(),
@@ -503,6 +504,7 @@ struct App {
     pending_click: Option<(usize, (f64, f64))>,
     last_click: Option<RowClick>,
     marquee: Option<Marquee>,
+    available_space: Option<u64>,
     /// The home directory, resolved once: a drop on the sidebar's Home entry
     /// moves into it.
     home: Option<PathBuf>,
@@ -3905,6 +3907,7 @@ impl App {
 
         // ---- status bar ---------------------------------------------------
         if let Some(rect) = self.marquee.as_ref().and_then(|marquee| marquee.rect) {
+            dump.rect("files.marquee", rect.rect());
             // Match the selection fill and outline of the Studio `.snap-preview`.
             canvas.fill_rounded_rect(
                 rect.x as f32,
@@ -3968,10 +3971,15 @@ impl App {
                 trash
             }
         } else {
-            let available = collection
-                .is_none()
-                .then(|| free_space(&self.directory))
-                .flatten();
+            // A network mount can block in statvfs. Keep the last displayed
+            // value while dragging and refresh it when the gesture ends.
+            if self.marquee.is_none() {
+                self.available_space = collection
+                    .is_none()
+                    .then(|| free_space(&self.directory))
+                    .flatten();
+            }
+            let available = self.available_space;
             match (selected > 0, available) {
                 (false, None) => items,
                 (false, Some(bytes)) => files::two(
@@ -4959,8 +4967,10 @@ impl App {
                 return redraw;
             }
             PointerEventKind::Motion { .. } if self.marquee.is_some() => {
-                self.update_marquee(x, y);
-                return true;
+                if self.update_marquee(x, y) {
+                    ctx.request_frame_redraw();
+                }
+                return false;
             }
             PointerEventKind::Motion { .. } if self.drag.is_none() => {
                 let hover = self
@@ -5010,7 +5020,9 @@ impl App {
                 time,
                 ..
             } => {
-                if self.marquee.take().is_some() {
+                if self.marquee.is_some() {
+                    self.update_marquee(x, y);
+                    self.marquee = None;
                     return true;
                 }
                 if ctx.has_drag_source() {
@@ -5271,16 +5283,16 @@ impl App {
             .then(|| Region::new(SIDEBAR, top, (self.width as i32 - SIDEBAR).max(0), height))
     }
 
-    fn update_marquee(&mut self, x: f64, y: f64) {
+    fn update_marquee(&mut self, x: f64, y: f64) -> bool {
         let Some(bounds) = self.list_region() else {
-            return;
+            return false;
         };
         let Some(marquee) = self.marquee.as_mut() else {
-            return;
+            return false;
         };
         let (origin_x, origin_y) = marquee.origin;
         if marquee.rect.is_none() && (x - origin_x).hypot(y - origin_y) < DRAG_THRESHOLD {
-            return;
+            return false;
         }
         let (x, y) = bounds.clamp((x, y));
         let rect = Region {
@@ -5289,6 +5301,9 @@ impl App {
             width: (x - origin_x).abs(),
             height: (y - origin_y).abs(),
         };
+        if marquee.rect == Some(rect) {
+            return false;
+        }
         marquee.rect = Some(rect);
         let mut selection = marquee.base.clone();
         selection.add_indices(
@@ -5300,6 +5315,7 @@ impl App {
                 }),
         );
         *self.browser.selection_mut() = selection;
+        true
     }
 
     /// Empty-folder and empty-trash states: a centred card with a clean icon

@@ -130,7 +130,23 @@ rows 69 106 143
 move 312 400; button 272 1; move 526 258
 capture marquee-dark
 rows 69 106 143
+grep -q 'name=files.marquee x=181 y=73 w=214 h=142' "$tmp/files.log"
+
+# Still holding the button, reverse direction and check the latest rectangle.
+move 500 280; move 480 300
+wait_for_log "$tmp/files.log" 'name=files.marquee x=181 y=115 w=168 h=100'
+
+# Release immediately after one more move. The final frame must keep only
+# the last row selected and remove the rectangle, even if a frame is pending.
+move 526 335
 button 272 0
+capture marquee-released
+awk '
+    /name=files.row\.0 / { selected = 0; last = 0; marquee = 0 }
+    /name=files.selected / { selected++; last += ($0 ~ / y=143 /) }
+    /name=files.marquee / { marquee++ }
+    END { exit !(selected == 1 && last == 1 && marquee == 0) }
+' "$tmp/files.log"
 
 # No registered MIME handler opens the existing Files dialog. Escape returns
 # to the listing. Only the following genuine double-click opens the installer.

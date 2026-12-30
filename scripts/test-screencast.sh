@@ -106,23 +106,31 @@ trap 'kill "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
 gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 python3 "$HELPER" >"$FRONT_LOG" 2>&1
 python3 "$HELPER" --network-displays >>"$FRONT_LOG" 2>&1
+# AURORA_TEST_FLATPAK_ID selects an installed runtime with Python GI and
+# GStreamer, e.g. org.gnome.Loupe. Do not expose the host PipeWire socket.
+if [[ -n ${AURORA_TEST_FLATPAK_ID:-} || -f "$CAST_HOME/payload/libgstpipewire.so" ]]; then
+    HOME="$CAST_HOME" wireplumber >>"$PW_LOG" 2>&1 &
+    wp_pid=$!
+    trap 'kill "$wp_pid" "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
+fi
+if [[ -n ${AURORA_TEST_FLATPAK_ID:-} ]]; then
+    export FLATPAK_USER_DIR="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}"
+    HOME="$CAST_HOME" timeout 20 flatpak run --user --unshare=network --nosocket=x11 --socket=wayland \
+        --command=python3 "$AURORA_TEST_FLATPAK_ID" - <"$(dirname "$HELPER")/flatpak-screencast.py" >>"$FRONT_LOG" 2>&1
+    grep '^Flatpak frames ok' "$FRONT_LOG"
+fi
 if [[ -n ${CAST_BIN:-} ]]; then
-    if [[ -f "$CAST_HOME/payload/libgstpipewire.so" ]]; then
-        HOME="$CAST_HOME" wireplumber >>"$PW_LOG" 2>&1 &
-        wp_pid=$!
-        trap 'kill "$wp_pid" "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
-    fi
     XDG_DATA_HOME="$CAST_HOME/data" XDG_STATE_HOME="$CAST_HOME/state" XDG_CONFIG_HOME="$CAST_HOME/config" \
         AURORA_APPD_NO_CGROUP=1 timeout 15 "$CAST_BIN/aurora-appd" app-image --id casttest -- --appimage --network-displays >>"$FRONT_LOG" 2>&1
     grep -q '^AppImage stream fd ok' "$FRONT_LOG"
-    if [[ -n ${wp_pid:-} ]]; then
+    if [[ -f "$CAST_HOME/payload/libgstpipewire.so" ]]; then
         grep '^AppImage frames ok' "$FRONT_LOG"
     fi
 fi
 pw-cli ls Node >"$NODE_LOG" 2>&1 || true
 SCRIPT
 
-if ! env PORTAL="$CARGO_TARGET_DIR/debug/aurora-portal" \
+if ! env CAST_HOME="$HOME_DIR" PORTAL="$CARGO_TARGET_DIR/debug/aurora-portal" \
     HELPER="$ROOT/scripts/portal-screencast.py" \
     PORTAL_DIR="$PORTAL_DIR" PORTAL_LOG="$PORTAL_LOG" \
     PW_LOG="$PW_LOG" XDP_LOG="$XDP_LOG" FRONT_LOG="$FRONT_LOG" \

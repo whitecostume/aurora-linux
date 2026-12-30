@@ -110,7 +110,9 @@ if sandbox and os.path.isfile(os.path.join(folder, "libgstpipewire.so")):
     size_bytes = width * height * 4
     assert len(frames) == 3 * size_bytes, len(frames)
     for offset in range(0, len(frames), size_bytes):
-        assert len(set(frames[offset:offset + size_bytes:40])) > 1, "blank frame"
+        blue = sum(frames[p] > 155 and frames[p] > frames[p + 2] + 60
+                   for p in range(offset, offset + size_bytes, 40))
+        assert blue > 1000, ("missing blue window", blue)
     print(f"AppImage frames ok: 3 x {width}x{height}")
 os.close(raw)
 if not stat.S_ISSOCK(mode):
