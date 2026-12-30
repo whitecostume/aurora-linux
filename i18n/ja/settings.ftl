@@ -714,3 +714,5 @@ sound-cat-system-detail = ロック解除、ゴミ箱、スクリーンショッ
 sound-cat-animations = リッチアニメーション音
 sound-cat-animations-detail = ワークスペース切替やウィンドウ移動時の繊細な効果音。
 sound-preview = 試聴
+screenshot-policy-on = スクリーンショット · 常に許可（バックグラウンドを含む）
+screenshot-policy-off = スクリーンショット · 毎回確認

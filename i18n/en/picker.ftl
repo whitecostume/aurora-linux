@@ -34,4 +34,4 @@ picker-folders = Folders
 picker-path-placeholder = Enter path and press Enter
 picker-perm-screenshot-heading = Allow a screenshot?
 picker-perm-screenshot-request = wants to capture the entire screen.
-picker-perm-screenshot-note = One screenshot will be shared. It may include other windows.
+picker-perm-screenshot-note = Always allow includes background captures. Revoke in Settings.

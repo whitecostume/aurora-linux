@@ -714,3 +714,5 @@ sound-cat-system-detail = Lock/unlock, trash, screenshot shutter, peripherals an
 sound-cat-animations = Rich animation sounds
 sound-cat-animations-detail = Subtle motion cues during workspace and window transitions.
 sound-preview = Preview
+screenshot-policy-on = Screenshots · Always allowed, even in the background
+screenshot-policy-off = Screenshots · Ask every time

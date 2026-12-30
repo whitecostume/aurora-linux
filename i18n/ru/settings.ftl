@@ -714,3 +714,5 @@ sound-cat-system-detail = Блокировка, корзина, снимок э�
 sound-cat-animations = Расширенные звуки анимаций
 sound-cat-animations-detail = Мягкие переходы при смене рабочих столов и окон.
 sound-preview = Прослушать
+screenshot-policy-on = Снимки экрана · Разрешены всегда, включая фоновый режим
+screenshot-policy-off = Снимки экрана · Спрашивать каждый раз

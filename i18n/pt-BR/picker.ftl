@@ -34,4 +34,4 @@ picker-folders = Pastas
 picker-path-placeholder = Digite o caminho e pressione Enter
 picker-perm-screenshot-heading = Permitir uma captura de tela?
 picker-perm-screenshot-request = quer capturar a tela inteira.
-picker-perm-screenshot-note = Será compartilhada uma única imagem que pode incluir outras janelas.
+picker-perm-screenshot-note = Permitir sempre inclui capturas em segundo plano. Revogue nas configurações.

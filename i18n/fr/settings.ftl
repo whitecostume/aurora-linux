@@ -714,3 +714,5 @@ sound-cat-system-detail = Verrouillage, corbeille, capture d'écran, périphéri
 sound-cat-animations = Sons d'animation enrichis
 sound-cat-animations-detail = Effets subtils lors des transitions d'espaces et de fenêtres.
 sound-preview = Écouter
+screenshot-policy-on = Captures d’écran · Toujours autorisées, même en arrière-plan
+screenshot-policy-off = Captures d’écran · Toujours demander

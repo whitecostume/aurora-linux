@@ -34,4 +34,4 @@ picker-folders = Dossiers
 picker-path-placeholder = Saisir un chemin et appuyer sur Entrée
 picker-perm-screenshot-heading = Autoriser une capture d’écran ?
 picker-perm-screenshot-request = veut capturer tout l’écran.
-picker-perm-screenshot-note = Une seule image sera partagée. Elle peut inclure d’autres fenêtres.
+picker-perm-screenshot-note = Toujours autoriser inclut les captures en arrière-plan. Révocable dans les réglages.

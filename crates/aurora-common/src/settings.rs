@@ -88,6 +88,9 @@ pub struct Settings {
     /// Installed applications explicitly added to the next graphical login.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub startup_apps: BTreeMap<String, bool>,
+    /// Approval is scoped to one installed AppImage generation. Absence means ask.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub screenshot_grants: BTreeMap<String, String>,
     /// XDG autostart overrides, keyed by the desktop filename stem.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_autostart: BTreeSet<String>,
@@ -631,6 +634,7 @@ impl Default for Settings {
             store: StoreSettings::default(),
             dock_pins: None,
             startup_apps: Default::default(),
+            screenshot_grants: Default::default(),
             disabled_autostart: Default::default(),
             device_name: None,
             sound: SoundSettings::default(),

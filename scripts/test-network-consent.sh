@@ -79,10 +79,12 @@ scene camera-blue true 0 false false
 scene camera-violet true 1 false false
 scene camera-amber true 3 false false
 scene camera-reduced true 2 true true
-scene screenshot-deny true 2 true false 11 369,289
-scene screenshot-once true 2 true false 0 473,289
+scene screenshot-deny true 2 true false 11 264,289
+scene screenshot-once true 2 true false 0 369,289
+scene screenshot-always true 2 true false 10 473,289
 scene screenshot-key-deny true 2 true false 11 TABRET
 scene screenshot-key-once true 2 true false 0 TABTABRET
+scene screenshot-key-always true 2 true false 10 TABTABTABRET
 scene screenshot-dark true 2 false false
 scene screenshot-light false 2 false false
 scene screenshot-blue true 0 false false
@@ -119,7 +121,7 @@ for name, color in scenes.items():
     assert pixels[104, 132] == pixels[104, 324] == surface, name
     assert all(pixels[x, 145] != surface for x in (85, 558)), name
     assert all(pixels[x, 279] != surface for x in (332, 436)), name
-    assert (pixels[228, 279] == surface) == name.startswith(("camera-", "screenshot-")), name
+    assert (pixels[228, 279] == surface) == name.startswith("camera-"), name
     assert all(pixels[x, 279] == surface for x in (315, 418)), name
     assert pixels[435, 279] == pixels[435, 297] == accent, name
     assert pixels[435, 309] == surface, name

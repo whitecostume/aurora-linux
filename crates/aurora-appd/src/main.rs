@@ -628,7 +628,7 @@ fn run(
     )?;
     let dbus_proxy = if let Some(path) = appimage {
         let desktop_id = read_appimage_manifest(path).and_then(|m| m.desktop_id);
-        DbusProxy::start_for_appimage(&id, desktop_id.as_deref(), &policy)?
+        DbusProxy::start_for_appimage(&id, desktop_id.as_deref(), path, &policy)?
     } else if policy.portals {
         Some(DbusProxy::start(&space, &policy.dbus_talk)?)
     } else {

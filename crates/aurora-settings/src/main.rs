@@ -142,10 +142,43 @@ const POWER_MODE_H: i32 = 74;
 const DEFAULTS_CANDIDATE_H: i32 = 26;
 const DEFAULTS_NOTE_H: i32 = 22;
 
+enum SandboxPermission {
+    Network(u64),
+    Screenshot { path: PathBuf, generation: String },
+}
+
+// settings.html bindPermissions uses one connectionRow per switch. Both
+// the reference and reflow layouts consume the same ordered actions.
 struct SandboxApp {
     id: AppId,
-    network: bool,
-    memory_mb: u64,
+    enabled: bool,
+    permission: SandboxPermission,
+}
+
+impl SandboxApp {
+    fn action(&self) -> Action {
+        match self.permission {
+            SandboxPermission::Network(_) => Action::AppNetwork(self.id.clone()),
+            SandboxPermission::Screenshot { .. } => Action::AppScreenshot(self.id.clone()),
+        }
+    }
+    fn detail(&self) -> String {
+        match self.permission {
+            SandboxPermission::Network(memory) => tr::one(
+                if self.enabled {
+                    tr::Key::NetworkPolicyOn
+                } else {
+                    tr::Key::NetworkPolicyOff
+                },
+                memory,
+            ),
+            SandboxPermission::Screenshot { .. } => tr::t(if self.enabled {
+                tr::Key::ScreenshotPolicyOn
+            } else {
+                tr::Key::ScreenshotPolicyOff
+            }),
+        }
+    }
 }
 
 struct SandboxSummary {
@@ -184,23 +217,41 @@ fn load_sandbox_summary() -> SandboxSummary {
             }
         }
     }
-    let apps: Vec<_> = ids
-        .iter()
-        .filter_map(|id| AppId::parse(id).ok())
-        .map(|id| {
-            let policy = AppPolicy::resolve(&id, None)
-                .map(|resolved| resolved.policy)
-                .unwrap_or_default();
-            SandboxApp {
+    let directory = aurora_apps::appimage_dir();
+    let registry = aurora_apps::Registry::load_from(&[], directory.as_deref());
+    let settings = Settings::load();
+    let mut apps = Vec::new();
+    let mut total = 0;
+    let mut with_network = 0;
+    for id in ids.iter().filter_map(|id| AppId::parse(id).ok()) {
+        let policy = AppPolicy::resolve(&id, None)
+            .map(|resolved| resolved.policy)
+            .unwrap_or_default();
+        total += 1;
+        with_network += usize::from(policy.network);
+        apps.push(SandboxApp {
+            id: id.clone(),
+            enabled: policy.network,
+            permission: SandboxPermission::Network(policy.memory_max_mb),
+        });
+        if let Some(aurora_apps::AppSource::AppImage { path }) =
+            registry.get(id.as_str()).map(|entry| &entry.source)
+            && let Ok(generation) = aurora_appd::screenshot_grants::generation(path)
+        {
+            let enabled = aurora_appd::screenshot_grants::matches(&settings, &id, &generation);
+            apps.push(SandboxApp {
                 id,
-                network: policy.network,
-                memory_mb: policy.memory_max_mb,
-            }
-        })
-        .collect();
+                enabled,
+                permission: SandboxPermission::Screenshot {
+                    path: path.clone(),
+                    generation,
+                },
+            });
+        }
+    }
     SandboxSummary {
-        total: apps.len(),
-        with_network: apps.iter().filter(|app| app.network).count(),
+        total,
+        with_network,
         apps,
     }
 }
@@ -1194,6 +1245,7 @@ enum Action {
     /// Switch the interface language and persist it to `settings.json`.
     Language(Language),
     AppNetwork(AppId),
+    AppScreenshot(AppId),
     /// Ask the update service to check for a new image.
     UpdateCheck,
     /// Download and stage the next image.
@@ -3165,12 +3217,15 @@ impl App {
             let [_, apps, audit] =
                 layout::permission_cards(self.sandbox.apps.len(), self.launches.len(), 0);
             let target = match &self.keyboard_focus {
-                Some(Action::AppNetwork(id)) if reveal_body => self
-                    .sandbox
-                    .apps
-                    .iter()
-                    .position(|app| &app.id == id)
-                    .map(|index| layout::row(apps, index as i32).rect),
+                Some(action @ (Action::AppNetwork(_) | Action::AppScreenshot(_)))
+                    if reveal_body =>
+                {
+                    self.sandbox
+                        .apps
+                        .iter()
+                        .position(|app| &app.action() == action)
+                        .map(|index| layout::row(apps, index as i32).rect)
+                }
                 _ => None,
             };
             permissions_offset = self.reflow.fit_standard_body(
@@ -5189,9 +5244,7 @@ impl App {
             Tab::Sound => unreachable!("sound always uses reflow"),
             Tab::Permissions => {
                 // The design's 权限 page: what the sandbox guarantees, then the
-                // app spaces themselves. The switches here are the per-app
-                // network policy; they write through the same `AppNetwork`
-                // action the old page used, so the audit path is unchanged.
+                // app spaces themselves. Count rows separately from apps.
                 let summary = tr::two(
                     tr::Key::SandboxSummary,
                     self.sandbox.total,
@@ -5267,7 +5320,7 @@ impl App {
                     for (index, app) in apps.iter().enumerate() {
                         let row = layout::row(second, index as i32);
                         let right = row.control.x + row.control.width;
-                        let action = Action::AppNetwork(app.id.clone());
+                        let action = app.action();
                         self.regions.push((
                             Region::from(widgets::Painter::switch_region(
                                 right,
@@ -5281,18 +5334,14 @@ impl App {
                         if index > 0 {
                             page.row_rule(&mut canvas, row);
                         }
-                        let policy = if app.network {
-                            tr::one(tr::Key::NetworkPolicyOn, app.memory_mb)
-                        } else {
-                            tr::one(tr::Key::NetworkPolicyOff, app.memory_mb)
-                        };
+                        let policy = app.detail();
                         page.row(&mut canvas, &mut self.text, row, app.id.as_str(), &policy);
                         page.switch(
                             &mut canvas,
                             right,
                             row.rect.y + ROW_MID,
-                            app.network,
-                            self.switches.position(action, app.network),
+                            app.enabled,
+                            self.switches.position(action, app.enabled),
                         );
                     }
                 }
@@ -5351,12 +5400,12 @@ impl App {
                             let row = layout::row(second, *index as i32).rect;
                             row.y >= 0 && row.y + row.height <= page_h
                         })
-                        .map(|(_, app)| format!("{}={}", app.id, app.network))
+                        .map(|(_, app)| format!("{}={}", app.id, app.enabled))
                         .collect::<Vec<_>>()
                         .join(",");
                     eprintln!(
                         "settings-permissions apps={} online={} row_height={} scroll={permissions_offset} visible={visible}",
-                        apps.len(),
+                        self.sandbox.total,
                         self.sandbox.with_network,
                         layout::ROW_H,
                     );
@@ -5859,7 +5908,7 @@ impl App {
             .iter()
             .find(|(region, action)| {
                 region.contains(x, y)
-                    && (!matches!(action, Action::AppNetwork(_))
+                    && (!matches!(action, Action::AppNetwork(_) | Action::AppScreenshot(_))
                         || self.uses_reflow()
                         || (0.0..f64::from(layout::REFERENCE.1)).contains(&y))
             })
@@ -6395,6 +6444,17 @@ impl App {
                     }
                 }
                 return;
+            }
+            Action::AppScreenshot(id) => {
+                if let Some(row) = self.sandbox.apps.iter().find(|r| {
+                    r.id == id && matches!(r.permission, SandboxPermission::Screenshot { .. })
+                }) && let SandboxPermission::Screenshot { path, generation } = &row.permission
+                    && let Err(err) =
+                        aurora_appd::screenshot_grants::set(&id, path, generation, !row.enabled)
+                {
+                    eprintln!("updating screenshot policy for {id} failed: {err:#}");
+                }
+                self.sandbox = load_sandbox_summary();
             }
             Action::AppNetwork(id) => {
                 let result = (|| -> Result<()> {
@@ -7353,7 +7413,13 @@ impl AuroraApp for App {
         // The shell and the first-run wizard can write the same settings file.
         // Adopt edits from other clients so a later save does not restore
         // stale values. Repaint only when a value shown here changes.
-        let redraw = disk.language != self.settings.language
+        let capture_changed = self.tab == Tab::Permissions
+            && disk.screenshot_grants != self.settings.screenshot_grants;
+        if capture_changed {
+            self.sandbox = load_sandbox_summary();
+        }
+        let redraw = capture_changed
+            || disk.language != self.settings.language
             || disk.high_contrast != self.settings.high_contrast
             || disk.text_size != self.settings.text_size
             || disk.dark != self.settings.dark

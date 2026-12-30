@@ -50,19 +50,11 @@ impl SystemPage {
             );
         }
         for app in &sandbox.apps {
-            let key = if app.network {
-                tr::Key::NetworkPolicyOn
-            } else {
-                tr::Key::NetworkPolicyOff
-            };
             apps.row(
                 paint,
                 app.id.to_string(),
-                tr::one(key, app.memory_mb),
-                [Control::toggle(
-                    app.network,
-                    Action::AppNetwork(app.id.clone()),
-                )],
+                app.detail(),
+                [Control::toggle(app.enabled, app.action())],
                 None,
             );
         }

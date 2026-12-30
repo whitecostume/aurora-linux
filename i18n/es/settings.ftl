@@ -714,3 +714,5 @@ sound-cat-system-detail = Bloqueo, papelera, captura de pantalla, periféricos y
 sound-cat-animations = Sonidos de animación enriquecidos
 sound-cat-animations-detail = Matices suaves durante cambios de ventanas y espacios de trabajo.
 sound-preview = Escuchar
+screenshot-policy-on = Capturas de pantalla · Siempre permitidas, incluso en segundo plano
+screenshot-policy-off = Capturas de pantalla · Preguntar cada vez

@@ -714,3 +714,5 @@ sound-cat-system-detail = Blocco/sblocco, cestino, cattura schermo, periferiche 
 sound-cat-animations = Suoni di animazione ricchi
 sound-cat-animations-detail = Sfumature sonore per transizioni di finestre e aree di lavoro.
 sound-preview = Ascolta
+screenshot-policy-on = Catture dello schermo · Sempre consentite, anche in background
+screenshot-policy-off = Catture dello schermo · Chiedi ogni volta

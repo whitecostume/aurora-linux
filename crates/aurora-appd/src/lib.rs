@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 mod gpu;
 pub mod ime_engine;
+pub mod screenshot_grants;
 pub mod sni_gate;
 
 /// A validated reverse-DNS-ish application identifier.
@@ -527,6 +528,7 @@ impl DbusProxy {
     pub fn start_for_appimage(
         id: &AppId,
         desktop_id: Option<&str>,
+        image: &Path,
         policy: &AppPolicy,
     ) -> Result<Option<Self>> {
         let Some(address) = env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
@@ -550,7 +552,7 @@ impl DbusProxy {
             &address,
             &upstream_socket,
             policy.portals,
-            Some(id),
+            Some((id, image)),
             own_app_id,
             &policy.dbus_talk,
         ) {
@@ -596,7 +598,7 @@ fn spawn_xdg_dbus_proxy(
     address: &OsStr,
     socket: &Path,
     portals: bool,
-    appimage: Option<&AppId>,
+    appimage: Option<(&AppId, &Path)>,
     own_app_id: Option<&str>,
     extra_talk: &[String],
 ) -> Result<Child> {
@@ -609,9 +611,11 @@ fn spawn_xdg_dbus_proxy(
             .arg("--talk=org.freedesktop.portal.Desktop")
             .arg("--see=org.freedesktop.portal.Desktop");
     }
-    if let Some(id) = appimage {
+    if let Some((id, image)) = appimage {
         // Identify the launch on the host proxy, never from the message body.
         command.env("AURORA_CAPTURE_ID", id.as_str())
+            .env("AURORA_CAPTURE_IMAGE", image)
+            .env("AURORA_CAPTURE_GENERATION", screenshot_grants::generation(image)?)
             .arg("--call=org.freedesktop.impl.portal.desktop.aurora=org.aurora.AppImageScreenshot.Capture@/org/freedesktop/portal/desktop");
         command
             .arg("--talk=org.kde.StatusNotifierWatcher")

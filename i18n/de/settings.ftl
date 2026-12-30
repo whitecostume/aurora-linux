@@ -714,3 +714,5 @@ sound-cat-system-detail = Sperren/Entsperren, Papierkorb, Bildschirmfoto, Gerät
 sound-cat-animations = Erweiterte Animationsklänge
 sound-cat-animations-detail = Sanfte Begleitklänge bei Arbeitsflächen- und Fensterwechseln.
 sound-preview = Anhören
+screenshot-policy-on = Bildschirmfotos · Immer erlaubt, auch im Hintergrund
+screenshot-policy-off = Bildschirmfotos · Jedes Mal fragen

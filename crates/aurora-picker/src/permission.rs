@@ -15,7 +15,7 @@ pub(super) struct Buttons {
 fn name(mode: ConfirmMode, index: usize) -> &'static str {
     match (mode, index) {
         (_, 0) => "deny",
-        (ConfirmMode::Network, 2) => "always",
+        (ConfirmMode::Network | ConfirmMode::Screenshot, 2) => "always",
         (ConfirmMode::Camera, _) => "allow",
         _ => "once",
     }
@@ -45,9 +45,9 @@ pub(super) fn layout(
             t(Key::PickerPermScreenshotHeading),
             t(Key::PickerPermScreenshotRequest),
             t(Key::PickerPermScreenshotNote),
-            String::new(),
             t(Key::PickerPermDeny),
             t(Key::PickerPermOnce),
+            t(Key::PickerPermAlways),
         ]
     } else if mode == ConfirmMode::Camera {
         camera_labels()
@@ -186,8 +186,8 @@ mod tests {
                     );
                 }
                 if mode == ConfirmMode::Screenshot {
-                    assert_eq!(actions, [11, 0]);
-                    assert!(output.rect("always").is_none());
+                    assert_eq!(actions, [11, 0, 10]);
+                    assert!(output.rect("always").is_some());
                 }
             }
         }

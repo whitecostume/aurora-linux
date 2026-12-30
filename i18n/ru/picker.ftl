@@ -34,4 +34,4 @@ picker-folders = Папки
 picker-path-placeholder = Введите путь и нажмите Enter
 picker-perm-screenshot-heading = Разрешить снимок экрана?
 picker-perm-screenshot-request = запрашивает снимок всего экрана.
-picker-perm-screenshot-note = Будет передан один снимок. На нём могут быть видны другие окна.
+picker-perm-screenshot-note = Постоянный доступ позволяет делать снимки и в фоне. Его можно отозвать в настройках.

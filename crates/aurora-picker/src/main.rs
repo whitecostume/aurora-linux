@@ -95,8 +95,8 @@ impl ConfirmMode {
 
     fn permission_actions(self) -> Option<&'static [i32]> {
         match self {
-            Self::Network => Some(&NETWORK_RESULTS),
-            Self::Camera | Self::Screenshot => Some(&[11, 0]),
+            Self::Network | Self::Screenshot => Some(&NETWORK_RESULTS),
+            Self::Camera => Some(&[11, 0]),
             _ => None,
         }
     }
@@ -162,7 +162,7 @@ struct Args {
     /// Show the camera permission card for a portal request.
     #[arg(long, conflicts_with = "confirm_network")]
     confirm_camera: bool,
-    /// Approve exactly one desktop capture. Never persist the decision.
+    /// Ask whether to allow a desktop capture once or for this installation.
     #[arg(long, conflicts_with_all = ["confirm_network","confirm_camera","confirm_remote","confirm_screencast","out"])]
     confirm_screenshot: bool,
     /// Application id shown on the consent card.

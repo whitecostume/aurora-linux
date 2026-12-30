@@ -34,4 +34,4 @@ picker-folders = Cartelle
 picker-path-placeholder = Inserisci percorso e premi Invio
 picker-perm-screenshot-heading = Consentire la cattura dello schermo?
 picker-perm-screenshot-request = vuole acquisire tutto lo schermo.
-picker-perm-screenshot-note = Verrà condivisa una sola immagine, che può includere altre finestre.
+picker-perm-screenshot-note = Consenti sempre include le catture in background. Puoi revocare il permesso nelle impostazioni.

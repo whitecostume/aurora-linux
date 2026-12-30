@@ -1726,7 +1726,7 @@ impl App {
                 }
                 Tab::Permissions => eprintln!(
                     "settings-permissions spaces={} launches={}",
-                    self.sandbox.apps.len(),
+                    self.sandbox.total,
                     self.launches.len()
                 ),
                 Tab::Updates => eprintln!(
@@ -1811,6 +1811,7 @@ impl App {
                     Action::LockNotifications => "lock-notifications".into(),
                     Action::LockUsers => "lock-users".into(),
                     Action::LockAuto => "lock-power".into(),
+                    Action::AppScreenshot(id) => format!("app-screenshot-{id}"),
                     Action::AppNetwork(id) => self
                         .sandbox
                         .apps

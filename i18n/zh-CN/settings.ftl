@@ -714,3 +714,5 @@ sound-cat-system-detail = 锁屏解锁、废纸篓、截图快门、外设连接
 sound-cat-animations = 丰富动画音效
 sound-cat-animations-detail = 切换工作区与窗口过渡时的轻柔滑音。
 sound-preview = 试听
+screenshot-policy-on = 截图 · 始终允许（包括后台）
+screenshot-policy-off = 截图 · 每次询问
