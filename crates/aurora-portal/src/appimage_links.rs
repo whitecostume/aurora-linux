@@ -72,7 +72,7 @@ fn request_sender(handle: &str) -> Option<String> {
     Some(format!(":{major}.{minor}"))
 }
 
-pub(super) async fn chooser_launch(
+pub(super) async fn request_launch(
     conn: &zbus::Connection,
     header: &Header<'_>,
     handle: &OwnedObjectPath,

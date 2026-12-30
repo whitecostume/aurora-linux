@@ -11,10 +11,11 @@ from gi.repository import GLib
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
+sandbox = "--appimage" in sys.argv
 bus = dbus.SessionBus()
 unique = bus.get_unique_name().lstrip(":").replace(".", "_")
 desktop = bus.get_object(
-    "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", introspect=not sandbox
 )
 screencast = dbus.Interface(desktop, "org.freedesktop.portal.ScreenCast")
 
@@ -53,7 +54,7 @@ code, results = call_and_wait("create", screencast.CreateSession, options)
 if code != 0 or "session_handle" not in results:
     print(f"CreateSession failed: {code} {results}", file=sys.stderr)
     sys.exit(1)
-session = results["session_handle"]
+session = dbus.ObjectPath(results["session_handle"])
 print("session", session)
 
 network_displays = "--network-displays" in sys.argv
@@ -94,25 +95,44 @@ if int(node_id) == 0 or width <= 0 or height <= 0:
     sys.exit(1)
 print(f"node-id {int(node_id)} size {width}x{height}")
 
-fd = screencast.OpenPipeWireRemote(session, {})
+fd = screencast.OpenPipeWireRemote(session, dbus.Dictionary({}, signature="sv"))
 raw = fd.take()
 mode = os.fstat(raw).st_mode
+folder = os.path.dirname(os.path.realpath(__file__))
+if sandbox and os.path.isfile(os.path.join(folder, "libgstpipewire.so")):
+    # A valid node and remote can still negotiate buffers without any storage.
+    frames = subprocess.run(
+        ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={raw}", f"path={int(node_id)}",
+         "num-buffers=3", "!", "video/x-raw,format=BGRx", "!", "fdsink", "fd=1"],
+        pass_fds=[raw], stdout=subprocess.PIPE, check=True, timeout=9,
+        env=dict(os.environ, GST_PLUGIN_PATH=folder),
+    ).stdout
+    size_bytes = width * height * 4
+    assert len(frames) == 3 * size_bytes, len(frames)
+    for offset in range(0, len(frames), size_bytes):
+        assert len(set(frames[offset:offset + size_bytes:40])) > 1, "blank frame"
+    print(f"AppImage frames ok: 3 x {width}x{height}")
 os.close(raw)
 if not stat.S_ISSOCK(mode):
     print("OpenPipeWireRemote did not return a socket", file=sys.stderr)
     sys.exit(1)
 print("pipewire-remote ok")
 
-nodes = subprocess.run(
-    ["pw-cli", "ls", "Node"], capture_output=True, text=True
-).stdout
-if "aurora-screencast" not in nodes or "Video" not in nodes:
-    print(f"the PipeWire node is missing: {nodes}", file=sys.stderr)
-    sys.exit(1)
-print("pipewire node ok")
+if sandbox:
+    # Access is provided solely by the frontend fd, never by a socket bind.
+    assert not os.path.exists("/run/app/pipewire-0")
+    print("AppImage stream fd ok")
+else:
+    nodes = subprocess.run(
+        ["pw-cli", "ls", "Node"], capture_output=True, text=True
+    ).stdout
+    if "aurora-screencast" not in nodes or "Video" not in nodes:
+        print(f"the PipeWire node is missing: {nodes}", file=sys.stderr)
+        sys.exit(1)
+    print("pipewire node ok")
 
 dbus.Interface(
-    bus.get_object("org.freedesktop.portal.Desktop", session),
+    bus.get_object("org.freedesktop.portal.Desktop", session, introspect=not sandbox),
     "org.freedesktop.portal.Session",
 ).Close()
 print("closed")

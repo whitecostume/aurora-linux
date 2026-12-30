@@ -10,6 +10,7 @@
 //! - `zwp_tablet_manager_v2` (drawing tablets / styluses)
 
 use super::*;
+mod web;
 use smithay::{
     delegate_ext_data_control, delegate_idle_inhibit, delegate_keyboard_shortcuts_inhibit,
     delegate_pointer_constraints, delegate_primary_selection, delegate_relative_pointer,
@@ -48,6 +49,7 @@ use smithay::{
 };
 
 pub(super) struct Compat {
+    web: std::sync::mpsc::Receiver<web::Launch>,
     #[allow(dead_code)]
     security_context: SecurityContextState,
     sec_loop: EventLoop<'static, Vec<(UnixStream, SecurityContext)>>,
@@ -88,6 +90,7 @@ impl Compat {
         let tablet_manager = TabletManagerState::new::<App>(dh);
         Self {
             security_context,
+            web: web::subscribe(),
             sec_loop,
             idle_inhibit,
             idle_inhibitors: Vec::new(),
@@ -302,15 +305,10 @@ impl XdgActivationHandler for App {
             self.compat.xdg_activation.remove_token(&token);
             return;
         }
-        if let Some(index) = self.windows.iter().position(|w| w.surface() == &surface) {
-            let output = self.windows[index].output;
-            let workspace = self.windows[index].workspace;
-            if self.active_workspace(output) != workspace {
-                self.switch_workspace_on(output, workspace);
-            }
-            self.raise_window(index);
-            self.focus(&surface);
-            self.note_scene_change();
+        // Single-instance browsers reuse the same surface even during a
+        // Dock minimize animation. Activation must restore visibility too.
+        if let Some(window) = self.windows.iter().find(|w| w.surface() == &surface) {
+            self.apply_shell_command(ShellCommand::Activate { id: window.id });
         }
         self.compat.xdg_activation.remove_token(&token);
     }

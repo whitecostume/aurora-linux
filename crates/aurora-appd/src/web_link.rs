@@ -43,7 +43,12 @@ pub(super) fn run() -> Result<()> {
             }
         },
     );
-    let options = HashMap::from([("handle_token", token.to_variant())]);
+    let mut options = HashMap::from([("handle_token", token.to_variant())]);
+    // The request handle only correlates the reply. An existing browser
+    // needs a separate Wayland token to activate its minimized surface.
+    if let Some(value) = activation::token() {
+        options.insert("activation_token", value.to_variant());
+    }
     let reply = bus.call_sync(
         Some(SERVICE),
         PATH,
@@ -66,4 +71,61 @@ pub(super) fn run() -> Result<()> {
     main.run();
     ensure!(success.get(), "web link was not opened");
     Ok(())
+}
+
+mod activation {
+    use wayland_client::{
+        Connection, Dispatch, QueueHandle, delegate_noop,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::wl_registry,
+    };
+    use wayland_protocols::xdg::activation::v1::client::{
+        xdg_activation_token_v1::{Event, XdgActivationTokenV1},
+        xdg_activation_v1::XdgActivationV1,
+    };
+
+    struct Token(Option<String>);
+    delegate_noop!(Token: ignore XdgActivationV1);
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Token {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl Dispatch<XdgActivationTokenV1, ()> for Token {
+        fn event(
+            state: &mut Self,
+            proxy: &XdgActivationTokenV1,
+            event: Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let Event::Done { token } = event {
+                state.0 = Some(token);
+                proxy.destroy();
+            }
+        }
+    }
+    pub(super) fn token() -> Option<String> {
+        if let Ok(token) = std::env::var("XDG_ACTIVATION_TOKEN")
+            && !token.is_empty()
+        {
+            return Some(token);
+        }
+        let conn = Connection::connect_to_env().ok()?;
+        let (globals, mut queue) = registry_queue_init::<Token>(&conn).ok()?;
+        let qh = queue.handle();
+        let activation: XdgActivationV1 = globals.bind(&qh, 1..=1, ()).ok()?;
+        let request = activation.get_activation_token(&qh, ());
+        request.commit();
+        let mut state = Token(None);
+        queue.roundtrip(&mut state).ok()?;
+        state.0
+    }
 }

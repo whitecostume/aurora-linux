@@ -174,6 +174,7 @@ fi
 (
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/session.bus"
     "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.google.Chrome
+    grep -qx -- "--env=GTK_USE_PORTAL=1" "$FAKE_ARGS"
     grep -qx -- '--talk-name=org.kde.StatusNotifierWatcher' "$FAKE_ARGS"
     if grep -qx -- '--own-name=org.kde.*' "$FAKE_ARGS"; then
         echo "Flatpak test failed: must not widen D-Bus ownership to org.kde.*" >&2

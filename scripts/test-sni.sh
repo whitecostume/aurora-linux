@@ -320,6 +320,27 @@ read -r qx qy qw qh < <(layout_rect "$TMP/shell-menu.log" "tray.menu.row.3")
 grep -q "layout name=tray.menu.sep.2 " "$TMP/shell-menu.log" ||
     fail "tray menu missing separator row"
 
+# A dynamic submenu has no children until AboutToShow(2).
+read -r sx sy sw sh < <(layout_rect "$TMP/shell-menu.log" "tray.menu.row.1")
+status="$((sx+sw/2)),$((sy+sh/2))"
+export AURORA_SNI_MOCK_SUBMENU=1 AURORA_SNI_MOCK_MENU='Show|Status|---|Quit Mock'
+run_click_scene status 1440x900 "$DARK" "$OUT_DIR/frame-sni-submenu.png" 2 "$i0_cx,$i0_cy,right" "$status,scroll-up"
+grep -q "about-to-show id=mock_0 parent=2" "$TMP/mock-mock_0.log" || fail "submenu was not requested"
+if grep -q "item=2 event=clicked" "$TMP/mock-mock_0.log"; then fail "submenu parent activated"; fi
+read -r cx cy cw ch < <(layout_rect "$TMP/shell-status.log" "tray.submenu.1")
+(( cw == mw && cy + 5 == sy && (cx == mx+mw || cx+cw == mx) )) || fail "submenu anchor drift"
+# Geometry alone is insufficient: a clipped overlay can still receive clicks.
+for rect in "$mx $my" "$cx $cy"; do
+    read -r px py <<<"$rect"
+    bright=$(convert "$OUT_DIR/frame-sni-submenu.png" -crop "100x24+$((px+8))+$((py+7))" +repage -colorspace Gray -threshold 55% -format '%[fx:mean*w*h]' info:)
+    awk -v n="$bright" 'BEGIN {exit !(n>10)}' || fail "missing menu text at $rect"
+done
+read -r bx by bw bh < <(layout_rect "$TMP/shell-status.log" "tray.submenu.1.row.2")
+run_click_scene status-select 1440x900 "$DARK" "$TMP/status-select.png" 2 \
+    "$i0_cx,$i0_cy,right" "$status" "$((bx+bw/2)),$((by+bh/2))"
+grep -q "menu-event id=mock_0 item=23 event=clicked" "$TMP/mock-mock_0.log" || fail "status action not delivered"
+unset AURORA_SNI_MOCK_SUBMENU AURORA_SNI_MOCK_MENU
+
 # At 1280x800 the menu follows the same ribbon item, not a fixed desktop x.
 run_live_scene small 1280x800 "$DARK" "$TMP/frame-small.png" 2
 read -r ix iy iw ih < <(layout_rect "$TMP/shell-small.log" "ribbon.tray.item.0")

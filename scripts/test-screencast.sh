@@ -16,6 +16,10 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-picker \
     -p aurora-test-client -p aurora-screencast
 
+if [[ -n ${1:-} ]]; then
+    cargo build --quiet -p aurora-appd -p aurora-app-installer
+fi
+
 # A private runtime dir keeps the test PipeWire away from a real session.
 RUNTIME_DIR="$(mktemp -d /tmp/aurora-screencast-test.XXXXXX)"
 chmod 700 "$RUNTIME_DIR"
@@ -61,6 +65,21 @@ WAYLAND_DISPLAY="$SOCKET" timeout 50s \
 CLIENT_PID=$!
 sleep 0.8
 
+# Optional AppImage path: supply a verified Type 2 runtime.
+if [[ -n ${1:-} ]]; then
+    export CAST_BIN="$CARGO_TARGET_DIR/debug" CAST_HOME="$HOME_DIR"
+    mkdir -p "$HOME_DIR/payload"
+    cp scripts/portal-screencast.py "$HOME_DIR/payload/AppRun"
+    # Optional end-to-end check with the distribution's GStreamer plugin.
+    if [[ -n ${AURORA_TEST_PIPEWIRE_GST_PLUGIN:-} ]]; then
+        cp "$AURORA_TEST_PIPEWIRE_GST_PLUGIN" "$HOME_DIR/payload/libgstpipewire.so"
+    fi
+    chmod 755 "$HOME_DIR/payload/AppRun"
+    mksquashfs "$HOME_DIR/payload" "$HOME_DIR/fs" -noappend -processors 1 -no-progress -all-root >/dev/null
+    cat "$1" "$HOME_DIR/fs" >"$HOME_DIR/CastTest.AppImage"
+    XDG_DATA_HOME="$HOME_DIR/data" "$CAST_BIN/aurora-appimage" install "$HOME_DIR/CastTest.AppImage"
+fi
+
 cat >"$HOME_DIR/session.sh" <<'SCRIPT'
 set -euo pipefail
 export AURORA_PORTAL_AUTO_APPROVE=1
@@ -87,6 +106,19 @@ trap 'kill "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
 gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 python3 "$HELPER" >"$FRONT_LOG" 2>&1
 python3 "$HELPER" --network-displays >>"$FRONT_LOG" 2>&1
+if [[ -n ${CAST_BIN:-} ]]; then
+    if [[ -f "$CAST_HOME/payload/libgstpipewire.so" ]]; then
+        HOME="$CAST_HOME" wireplumber >>"$PW_LOG" 2>&1 &
+        wp_pid=$!
+        trap 'kill "$wp_pid" "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
+    fi
+    XDG_DATA_HOME="$CAST_HOME/data" XDG_STATE_HOME="$CAST_HOME/state" XDG_CONFIG_HOME="$CAST_HOME/config" \
+        AURORA_APPD_NO_CGROUP=1 timeout 15 "$CAST_BIN/aurora-appd" app-image --id casttest -- --appimage --network-displays >>"$FRONT_LOG" 2>&1
+    grep -q '^AppImage stream fd ok' "$FRONT_LOG"
+    if [[ -n ${wp_pid:-} ]]; then
+        grep '^AppImage frames ok' "$FRONT_LOG"
+    fi
+fi
 pw-cli ls Node >"$NODE_LOG" 2>&1 || true
 SCRIPT
 

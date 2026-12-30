@@ -623,7 +623,20 @@ fn spawn_xdg_dbus_proxy(
         // Electron probes FileChooser.version before deciding between
         // the desktop picker and its in-process GTK fallback.
         if !portals {
+            // The portal hands out a scoped PipeWire fd only after Start
+            // receives consent. Never mount pipewire-0 or grant RemoteDesktop.
+            for member in [
+                "CreateSession",
+                "SelectSources",
+                "Start",
+                "OpenPipeWireRemote",
+            ] {
+                command.arg(format!("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.{member}@/org/freedesktop/portal/desktop"));
+            }
             command
+                .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.Close@/org/freedesktop/portal/desktop/session/*")
+                .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Close@/org/freedesktop/portal/desktop/request/*")
+                .arg("--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.Closed@/org/freedesktop/portal/desktop/session/*")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop")
@@ -1837,6 +1850,7 @@ fn build_flatpak_command_with_drm(
     if policy.wayland {
         command
             .arg("--socket=wayland")
+            .arg("--env=GTK_USE_PORTAL=1")
             .arg("--env=ELECTRON_OZONE_PLATFORM_HINT=auto");
     } else {
         command.arg("--nosocket=wayland");

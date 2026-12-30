@@ -70,6 +70,7 @@ use wayland_protocols::wp::pointer_gestures::zv1::client::{
     zwp_pointer_gesture_swipe_v1::{Event as SwipeEvent, ZwpPointerGestureSwipeV1},
     zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
 };
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols_wlr::{
     data_control::v1::client::zwlr_data_control_manager_v1::{
@@ -133,6 +134,9 @@ use anim_protocol::org_aurora_anim_manager_v1::{
 #[derive(Debug, Parser)]
 #[command(name = "aurora-test-client")]
 struct Args {
+    /// Model a single-instance browser that consumes a forwarded activation token.
+    #[arg(long)]
+    activation_file: Option<PathBuf>,
     /// Base color as RRGGBB.
     #[arg(long, default_value = "3B82F6")]
     color: String,
@@ -364,6 +368,11 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let activation = args
+        .activation_file
+        .as_ref()
+        .map(|_| globals.bind::<XdgActivationV1, _, _>(&qh, 1..=1, ()))
+        .transpose()?;
     let mut client = Client {
         timing,
         registry_state: RegistryState::new(&globals),
@@ -408,8 +417,23 @@ fn main() -> Result<()> {
         exit: false,
     };
 
+    let mut minimized = false;
+    let mut consumed = false;
     while !client.exit {
         event_loop.dispatch(Duration::from_millis(16), &mut client)?;
+        if let (Some(path), Some(activation)) = (&args.activation_file, &activation) {
+            if !minimized && client.buffer.is_some() {
+                client.window.set_minimized();
+                minimized = true;
+            }
+            if !consumed
+                && let Ok(token) = std::fs::read_to_string(path)
+                && !token.trim().is_empty()
+            {
+                activation.activate(token.trim().to_owned(), client.window.wl_surface());
+                consumed = true;
+            }
+        }
     }
     Ok(())
 }
@@ -838,6 +862,7 @@ impl PopupHandler for Client {
 }
 
 delegate_xdg_popup!(Client);
+delegate_noop!(Client: ignore XdgActivationV1);
 delegate_noop!(Client: xdg_positioner::XdgPositioner);
 delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
 delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);

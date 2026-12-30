@@ -110,6 +110,9 @@ pub struct MenuEntry {
     pub is_separator: bool,
     /// `1` for checked, `0` for unchecked, `-1` for non-toggle items.
     pub toggle_state: i32,
+    /// Lazy menus may have no children until AboutToShow(id).
+    pub submenu: bool,
+    pub children: Vec<MenuEntry>,
 }
 
 /// Check whether `name` strictly matches `org.kde.StatusNotifierItem-<digits>-<digits>`.
@@ -260,6 +263,7 @@ enum Command {
     },
     FetchMenu {
         key: String,
+        parent: i32,
         reply: mpsc::Sender<Result<Vec<MenuEntry>>>,
     },
     TriggerMenuItem {
@@ -291,15 +295,26 @@ impl WatchHandle {
     /// Waits up to 1.5 s for the worker thread to query the client so a hung
     /// app cannot freeze the shell's Wayland loop.
     pub fn fetch_menu(&self, key: &str) -> Result<Vec<MenuEntry>> {
+        self.request_menu(key, 0)?
+            .recv_timeout(Duration::from_millis(1500))
+            .context("timed out reading tray menu")?
+    }
+
+    /// Hover must never wait on an application's D-Bus event loop.
+    pub fn request_menu(
+        &self,
+        key: &str,
+        parent: i32,
+    ) -> Result<mpsc::Receiver<Result<Vec<MenuEntry>>>> {
         let (tx, rx) = mpsc::channel();
         self.sender
             .send(Command::FetchMenu {
                 key: key.to_string(),
+                parent,
                 reply: tx,
             })
             .map_err(|_| anyhow::anyhow!("the SNI watcher thread has stopped"))?;
-        rx.recv_timeout(Duration::from_millis(1500))
-            .context("timed out reading tray menu")?
+        Ok(rx)
     }
 
     /// Trigger a click on `menu_id` in `key`'s `com.canonical.dbusmenu`.
@@ -494,7 +509,7 @@ fn handle_command(connection: Option<&Connection>, state: &Mutex<RegistryState>,
                 eprintln!("SNI Activate failed for {}: {err:#}", reg.key);
             }
         }
-        Command::FetchMenu { key, reply } => {
+        Command::FetchMenu { key, parent, reply } => {
             let reg = state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -502,7 +517,7 @@ fn handle_command(connection: Option<&Connection>, state: &Mutex<RegistryState>,
                 .get(&key)
                 .cloned();
             let result = match reg {
-                Some(reg) => fetch_menu_for_registration(conn, &reg),
+                Some(reg) => fetch_menu_for_registration(conn, &reg, parent),
                 None => Err(anyhow::anyhow!("tray item {key} is no longer registered")),
             };
             let _ = reply.send(result);
@@ -661,7 +676,11 @@ fn read_item(conn: &Connection, reg: &Registration) -> Result<Option<TrayItem>> 
 
 type MenuNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
-fn fetch_menu_for_registration(conn: &Connection, reg: &Registration) -> Result<Vec<MenuEntry>> {
+fn fetch_menu_for_registration(
+    conn: &Connection,
+    reg: &Registration,
+    parent: i32,
+) -> Result<Vec<MenuEntry>> {
     let menu_path = read_menu_path(conn, reg)?
         .ok_or_else(|| anyhow::anyhow!("tray item {} has no DBusMenu", reg.key))?;
     // Notify the client before reading the layout; Electron/Qt rebuild dynamic
@@ -671,7 +690,7 @@ fn fetch_menu_for_registration(conn: &Connection, reg: &Registration) -> Result<
         menu_path.as_str(),
         Some(DBUSMENU_INTERFACE),
         "AboutToShow",
-        &(0i32,),
+        &(parent,),
     );
     let empty_props: Vec<&str> = Vec::new();
     let reply = conn
@@ -680,13 +699,14 @@ fn fetch_menu_for_registration(conn: &Connection, reg: &Registration) -> Result<
             menu_path.as_str(),
             Some(DBUSMENU_INTERFACE),
             "GetLayout",
-            &(0i32, -1i32, empty_props),
+            &(parent, -1i32, empty_props),
         )
         .context("calling com.canonical.dbusmenu.GetLayout")?;
     let (_revision, root): (u32, MenuNode) = reply
         .body()
         .deserialize()
         .context("decoding DBusMenu GetLayout reply")?;
+    anyhow::ensure!(root.0 == parent, "DBusMenu returned a different parent");
     Ok(parse_dbusmenu_children(&root.2))
 }
 
@@ -811,14 +831,19 @@ pub fn strip_mnemonic(label: &str) -> String {
     out
 }
 
-/// Flatten top-level `com.canonical.dbusmenu` children into renderable rows.
+/// Retain nested children for clients that provide only a complete tree.
 pub fn parse_dbusmenu_children(children: &[OwnedValue]) -> Vec<MenuEntry> {
+    parse_level(children, 0, &mut (4 * MAX_MENU_ITEMS))
+}
+
+fn parse_level(children: &[OwnedValue], depth: usize, remaining: &mut usize) -> Vec<MenuEntry> {
     let mut rows = Vec::new();
     for child in children {
-        if rows.len() >= MAX_MENU_ITEMS {
+        if rows.len() >= MAX_MENU_ITEMS || *remaining == 0 || depth >= 8 {
             break;
         }
-        let Ok((id, props, _subchildren)): Result<
+        *remaining -= 1;
+        let Ok((id, props, subchildren)): Result<
             (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>),
             _,
         > = child.clone().try_into() else {
@@ -847,6 +872,8 @@ pub fn parse_dbusmenu_children(children: &[OwnedValue]) -> Vec<MenuEntry> {
                     enabled: false,
                     is_separator: true,
                     toggle_state: -1,
+                    submenu: false,
+                    children: Vec::new(),
                 });
             }
             continue;
@@ -873,6 +900,9 @@ pub fn parse_dbusmenu_children(children: &[OwnedValue]) -> Vec<MenuEntry> {
             enabled,
             is_separator: false,
             toggle_state,
+            submenu: !subchildren.is_empty()
+                || prop_string(&props, "children-display").as_deref() == Some("submenu"),
+            children: parse_level(&subchildren, depth + 1, remaining),
         });
     }
     while rows.last().is_some_and(|last| last.is_separator) {
@@ -915,6 +945,32 @@ mod tests {
         assert_eq!(strip_mnemonic("_Quit"), "Quit");
         assert_eq!(strip_mnemonic("Show__Hide"), "Show_Hide");
         assert_eq!(strip_mnemonic("QQ Music"), "QQ Music");
+    }
+
+    #[test]
+    fn preserves_inline_and_lazy_submenus() {
+        let node = |id: i32, lazy: bool, children: Vec<OwnedValue>| {
+            let mut props = HashMap::new();
+            props.insert(
+                "label".to_string(),
+                OwnedValue::try_from(Value::from("Status")).unwrap(),
+            );
+            if lazy {
+                props.insert(
+                    "children-display".to_string(),
+                    OwnedValue::try_from(Value::from("submenu")).unwrap(),
+                );
+            }
+            OwnedValue::try_from(Value::from((id, props, children))).unwrap()
+        };
+        let parsed = parse_dbusmenu_children(&[
+            node(1, false, vec![node(12, false, vec![])]),
+            node(2, true, vec![]),
+        ]);
+        assert!(parsed[0].submenu && parsed[1].submenu);
+        assert_eq!(parsed[0].children[0].id, 12);
+        assert!(!parsed[0].children[0].submenu);
+        assert!(parsed[1].children.is_empty());
     }
 
     #[test]

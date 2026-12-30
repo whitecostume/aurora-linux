@@ -32,6 +32,7 @@ use zbus::{
     zvariant::{Structure, Value},
 };
 
+mod cleanup;
 mod download_progress;
 pub use download_progress::Download;
 mod download_rate;
@@ -204,6 +205,9 @@ pub async fn start(bus: BusKind) -> Result<(Connection, UpdateService)> {
         .await
         .context("building the D-Bus connection")?;
     service.attach(connection.clone());
+    if bus == BusKind::System {
+        cleanup::schedule(service.inner.clone());
+    }
     Ok((connection, service))
 }
 
@@ -316,10 +320,13 @@ impl UpdateService {
         let state_path = default_state_path();
         let bootc = bootc_command();
         let mut status = load_status(&state_path).unwrap_or_default();
-        if let Some(host) = read_bootc_status(&bootc)
-            && refresh_deployment(&mut status, &host)
-        {
-            persist(&state_path, &status);
+        if let Some(host) = read_bootc_status(&bootc) {
+            if bus == BusKind::System {
+                cleanup::record_target(&state_path, &status, &host);
+            }
+            if refresh_deployment(&mut status, &host) {
+                persist(&state_path, &status);
+            }
         }
         Self {
             inner: Arc::new(Inner {

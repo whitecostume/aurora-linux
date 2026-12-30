@@ -458,7 +458,7 @@ impl Paint<'_> {
                 Some(Data::Storage(volumes)) => {
                     title = t(Key::HwMountedStorage);
                     entries.extend(volumes.iter().map(|volume| {
-                        let name = if volume.mountpoint == "/" {
+                        let name = if matches!(volume.mountpoint.as_str(), "/" | "/sysroot") {
                             t(Key::HwSystemVolume)
                         } else {
                             t(Key::HwUserStorage)

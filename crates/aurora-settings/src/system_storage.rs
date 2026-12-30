@@ -29,21 +29,62 @@ pub fn read() -> Result<Vec<Entry>> {
     // /var. Resolve that symlink before selecting the closest mount.
     let home = env::var_os("HOME").and_then(|path| fs::canonicalize(path).ok());
     let mounts = parse_mounts(&data);
-    let mounts = selected_mounts(&mounts, home.as_deref());
-    ensure!(!mounts.is_empty(), "the root filesystem is not visible");
-    mounts
-        .into_iter()
-        .map(|mount| {
-            let (total, available) = capacity(&mount.mountpoint)?;
-            Ok(Entry {
-                name: mount.source.clone(),
-                mountpoint: mount.mountpoint.to_string_lossy().into_owned(),
-                filesystem: mount.filesystem.clone(),
-                total,
-                available,
-            })
-        })
-        .collect()
+    volumes(&mounts, home.as_deref(), capacity)
+}
+
+fn volumes(
+    mounts: &[Mount],
+    home: Option<&Path>,
+    measure: impl Fn(&Path) -> Result<(u64, u64)>,
+) -> Result<Vec<Entry>> {
+    let mut selected = selected_mounts(mounts, home);
+    ensure!(
+        selected
+            .first()
+            .is_some_and(|m| m.mountpoint == Path::new("/")),
+        "the root filesystem is not visible"
+    );
+    let root = selected[0];
+    let mut stats = measure(&root.mountpoint)?;
+    // composefs reports zero blocks for the immutable view. /sysroot is
+    // the real OSTree allocation pool, often also mounted under /var.
+    if stats.0 == 0 {
+        selected.remove(0);
+        for path in ["/sysroot", "/var"] {
+            if let Some(backing) = mounts
+                .iter()
+                .rev()
+                .find(|m| m.mountpoint == Path::new(path) && persistent(m))
+                && let Ok(size) = measure(&backing.mountpoint)
+                && size.0 > 0
+            {
+                selected.retain(|m| !same_pool(m, backing));
+                selected.insert(0, backing);
+                stats = size;
+                break;
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    for (index, mount) in selected.into_iter().enumerate() {
+        let (total, available) = if index == 0 && stats.0 > 0 {
+            stats
+        } else {
+            measure(&mount.mountpoint)?
+        };
+        if total == 0 {
+            continue;
+        }
+        entries.push(Entry {
+            name: mount.source.clone(),
+            mountpoint: mount.mountpoint.to_string_lossy().into_owned(),
+            filesystem: mount.filesystem.clone(),
+            total,
+            available,
+        });
+    }
+    ensure!(!entries.is_empty(), "no measurable filesystem");
+    Ok(entries)
 }
 
 fn parse_mounts(data: &str) -> Vec<Mount> {
@@ -81,22 +122,25 @@ fn selected_mounts<'a>(mounts: &'a [Mount], home: Option<&Path>) -> Vec<&'a Moun
         selected.push(root);
     }
     if let Some(user) = home.and_then(containing)
-        && !matches!(
-            user.filesystem.as_str(),
-            "proc" | "sysfs" | "tmpfs" | "devtmpfs" | "overlay" | "squashfs" | "autofs"
-        )
-        && !selected.iter().any(|mount| {
-            mount.device == user.device
-                // Btrfs subvolumes can have different mount device numbers
-                // while still sharing one allocation pool.
-                || (user.filesystem == "btrfs"
-                    && mount.filesystem == user.filesystem
-                    && mount.source == user.source)
-        })
+        && persistent(user)
+        && !selected.iter().any(|mount| same_pool(mount, user))
     {
         selected.push(user);
     }
     selected
+}
+
+fn persistent(mount: &Mount) -> bool {
+    !matches!(
+        mount.filesystem.as_str(),
+        "proc" | "sysfs" | "tmpfs" | "devtmpfs" | "overlay" | "squashfs" | "autofs"
+    )
+}
+
+fn same_pool(a: &Mount, b: &Mount) -> bool {
+    // Btrfs subvolumes can have distinct device numbers in one pool.
+    a.device == b.device
+        || (a.filesystem == "btrfs" && b.filesystem == a.filesystem && a.source == b.source)
 }
 
 fn unescape(value: &str) -> OsString {
@@ -168,6 +212,40 @@ mod tests {
         assert_eq!(selected[0].mountpoint, Path::new("/"));
         assert_eq!(selected[1].mountpoint, Path::new("/var/home/Second Disk"));
         assert_eq!(selected[1].filesystem, "ext4");
+    }
+
+    #[test]
+    fn composefs_counts_backing_storage_once_and_keeps_separate_home() {
+        let mounts = parse_mounts(concat!(
+            "24 1 0:25 / / ro - overlay composefs ro\n",
+            "25 24 8:4 / /sysroot ro - xfs /dev/sda4 ro\n",
+            "26 24 8:4 /var /var rw - xfs /dev/sda4 rw\n",
+            "27 24 8:5 / /var/home/other rw - ext4 /dev/sda5 rw\n",
+        ));
+        let measure = |path: &Path| {
+            Ok(if path == Path::new("/") {
+                (0, 0)
+            } else {
+                (269, 19)
+            })
+        };
+        let shared = volumes(&mounts, Some(Path::new("/var/home/me")), measure).unwrap();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].mountpoint, "/sysroot");
+        assert_eq!((shared[0].total, shared[0].available), (269, 19));
+        let separate = volumes(&mounts, Some(Path::new("/var/home/other")), measure).unwrap();
+        assert_eq!(separate.len(), 2);
+        assert_eq!(separate[1].name, "/dev/sda5");
+        let fallback = volumes(&mounts, None, |path| {
+            if path == Path::new("/sysroot") {
+                anyhow::bail!("inaccessible")
+            } else {
+                measure(path)
+            }
+        })
+        .unwrap();
+        assert_eq!(fallback[0].mountpoint, "/var");
+        assert!(volumes(&mounts[..1], None, measure).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import sys
 
-surfaces = [Path("crates/aurora-editor/src/view"), Path("crates/aurora-picker/src/permission"), Path("crates/aurora-settings/src/permissions")]
+surfaces = [Path("crates/aurora-editor/src/view"), Path("crates/aurora-picker/src/permission"), Path("crates/aurora-settings/src/permissions"), Path("crates/aurora-shell/src/tray_menu")]
 forbidden = {
     "raster bridge": r"\b(?:fitted_canvas_node|canvas_node|present_canvas\w*|RasterSurface)\b",
     "manual control box": r"\b(?:Rect|SceneRect|PixelRect|R)::(?:new|xywh|from_floats)\s*\(",
@@ -15,7 +15,7 @@ errors = []
 for surface in surfaces:
     files = list(surface.rglob("*.rs"))
     root = surface.with_suffix(".rs")
-    if not root.is_file() or (not files and surface.name not in {"permission", "permissions"}):
+    if not root.is_file() or (not files and surface.name not in {"permission", "permissions", "tray_menu"}):
         errors.append(f"missing migrated module {surface}")
         continue
     # The adapter only converts between the two logical rectangle types.

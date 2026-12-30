@@ -759,8 +759,31 @@ fn serve_pipewire(latest: Arc<Mutex<Vec<u8>>>, width: i32, height: i32, fps: u32
     .context("serializing the video format")?
     .0
     .into_inner();
-    let mut params =
-        [pw::spa::pod::Pod::from_bytes(&values).context("building the video format pod")?];
+    // The raw format alone can negotiate zero-sized buffers when the consumer
+    // leaves allocation to the producer. Each BGRx frame needs one packed block.
+    let stride = width.checked_mul(4).context("invalid video stride")?;
+    let size = stride
+        .checked_mul(height)
+        .context("video frame too large")?;
+    let int = |key, value| spa::pod::Property::new(key, spa::pod::Value::Int(value));
+    let buffers = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamBuffers,
+        spa::param::ParamType::Buffers,
+        int(spa::sys::SPA_PARAM_BUFFERS_blocks, 1),
+        int(spa::sys::SPA_PARAM_BUFFERS_size, size),
+        int(spa::sys::SPA_PARAM_BUFFERS_stride, stride),
+    );
+    let storage = spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(buffers),
+    )
+    .context("serializing the video buffers")?
+    .0
+    .into_inner();
+    let mut params = [
+        spa::pod::Pod::from_bytes(&values).context("building the video format pod")?,
+        spa::pod::Pod::from_bytes(&storage).context("building the video buffer pod")?,
+    ];
 
     stream
         .connect(

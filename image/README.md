@@ -252,6 +252,25 @@ from seeding new references. **The storage choice persists for cached
 images.** bootc detects them automatically on subsequent upgrades. Cancellation
 can also leave cached layers. This setting has no effect on Flatpak updates.
 
+### Space after an OS update
+
+OSTree normally keeps the new deployment and its immediate predecessor.
+Explicit pins and deployments of other systems survive. On the first boot
+of a matching staged version, the system updater records the booted and
+rollback checksums in `/var/lib/aurora/update-cleanup.pending`. After
+`multi-user.target` is active it rechecks both slots under the update lock
+and runs `bootc internals cleanup` to collect unreferenced layers. This is
+an internal interface. Revalidate it and the status JSON when changing
+the bootc 1.17.6 image pin.
+
+Inspect `sudo bootc status --json` and
+`journalctl -b -u aurora-updated -g post-update` after upgrading twice.
+Check that the previous boot is the rollback, no unpinned older deployment
+of the same system remains, and the journal reports available bytes before
+and after collection. Shared layers can mean no measurable change. A failed
+collection leaves the marker for the next service start. The updater never
+removes a deployment by index or prunes user container storage.
+
 Run `just update-release` for the signed-channel flow with test backends
 and `just update-parallel` for a local Podman transfer test. Verify the
 complete upgrade on a booted test installation before rollout.

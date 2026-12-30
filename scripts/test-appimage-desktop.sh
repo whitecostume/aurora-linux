@@ -23,6 +23,7 @@ trap cleanup EXIT
 cat >"$tmp/browser" <<'SH'
 #!/bin/sh
 printf '%s\n' "$@" >> "$HOME/links"
+printf '%s' "${XDG_ACTIVATION_TOKEN:?missing activation token}" >"$HOME/token"
 SH
 chmod +x "$tmp/browser"
 cat >"$tmp/share/applications/test-browser.desktop" <<EOF
@@ -149,5 +150,6 @@ grep -q 'offline web access denied' "$tmp/offline.log"
 [[ $(grep -cx picker "$tmp/calls") == 2 ]]
 for _ in {1..30}; do [[ ! -s "$HOME/links" ]] || break; sleep .05; done
 [[ $(cat "$HOME/links") == 'https://web.example.invalid/mail?a=1&b=two%20words#inbox' ]]
+test -s "$HOME/token"
 echo 'AppImage OpenFile, GTK, web handoff and offline restrictions passed'
 SH

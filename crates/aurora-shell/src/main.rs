@@ -601,10 +601,12 @@ fn main() -> Result<()> {
             )
             .chain(shell.transfer.dock_raise_delay(Instant::now()))
             .chain(shell.capture_countdown_timeout())
+            .chain(shell.tray_pending_delay())
             .chain(shell.recording.as_ref().map(|_| Duration::from_secs(1)))
             .min()
             .map_or(timeout, |delay| timeout.min(delay));
         event_loop.dispatch(shell.key_repeat.timeout(timeout), &mut shell)?;
+        shell.poll_tray_menu();
         if let Some((_, event)) = shell.key_repeat.due() {
             shell.handle_key(&qh, event);
         }

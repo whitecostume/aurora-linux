@@ -93,17 +93,38 @@ type MockMenuNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
 #[interface(name = "com.canonical.dbusmenu")]
 impl MockMenu {
-    fn about_to_show(&self, _id: i32) -> bool {
+    fn about_to_show(&self, id: i32) -> bool {
+        println!("about-to-show id={} parent={id}", self.id);
         false
     }
 
     fn get_layout(
         &self,
-        _parent_id: i32,
+        parent_id: i32,
         _recursion_depth: i32,
         _property_names: Vec<String>,
     ) -> (u32, MockMenuNode) {
         let mut children = Vec::new();
+        let lazy = env::var_os("AURORA_SNI_MOCK_SUBMENU").is_some();
+        if lazy && parent_id == 2 {
+            for (id, label) in [(21, "Online"), (22, "Away"), (23, "Busy")] {
+                let mut props = HashMap::new();
+                props.insert(
+                    "label".to_string(),
+                    OwnedValue::try_from(Value::from(label)).unwrap(),
+                );
+                props.insert("enabled".to_string(), OwnedValue::from(id != 22));
+                props.insert(
+                    "toggle-state".to_string(),
+                    OwnedValue::from(i32::from(id == 21)),
+                );
+                children.push(
+                    OwnedValue::try_from(Value::from((id, props, Vec::<OwnedValue>::new())))
+                        .unwrap(),
+                );
+            }
+            return (2, (parent_id, HashMap::new(), children));
+        }
         for (idx, label) in self.labels.iter().enumerate() {
             let mut props = HashMap::new();
             if label == "---" {
@@ -119,6 +140,12 @@ impl MockMenu {
                 props.insert(
                     "enabled".to_string(),
                     OwnedValue::try_from(Value::from(true)).unwrap(),
+                );
+            }
+            if lazy && idx == 1 {
+                props.insert(
+                    "children-display".to_string(),
+                    OwnedValue::try_from(Value::from("submenu")).unwrap(),
                 );
             }
             let empty: Vec<OwnedValue> = Vec::new();

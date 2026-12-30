@@ -159,7 +159,7 @@ impl PortalRuntime {
 
     /// Ask the user before granting remote input. Tests use a debug-only
     /// auto-approve switch; a release build always shows the picker card.
-    fn approve(&self, app_id: &str, prompt: &str) -> bool {
+    fn approve(&self, app_id: &str, prompt: &str, scope: Option<&str>) -> bool {
         if cfg!(debug_assertions) && env::var_os("AURORA_PORTAL_AUTO_APPROVE").is_some() {
             return true;
         }
@@ -168,10 +168,13 @@ impl PortalRuntime {
         } else {
             app_id
         };
-        Command::new(&self.picker)
+        let mut picker = Command::new(&self.picker);
+        if let Some(scope) = scope {
+            picker.env("AURORA_PERMISSION_SCOPE", scope);
+        }
+        picker
             .arg(prompt)
-            .arg("--app")
-            .arg(label)
+            .arg(format!("--app={label}"))
             .status()
             .map(|status| status.success())
             .unwrap_or_else(|err| {
@@ -296,7 +299,10 @@ impl RemoteDesktopBackend {
         if session.app_id != app_id {
             return (2, HashMap::new());
         }
-        if !self.runtime.approve(&session.app_id, "--confirm-remote") {
+        if !self
+            .runtime
+            .approve(&session.app_id, "--confirm-remote", None)
+        {
             return (1, HashMap::new());
         }
         if let Some(session) = self
@@ -601,15 +607,18 @@ impl ScreenCastBackend {
         (0, HashMap::new())
     }
 
-    fn start(
+    #[allow(clippy::too_many_arguments)]
+    async fn start(
         &self,
         handle: OwnedObjectPath,
         session_handle: OwnedObjectPath,
         app_id: String,
         parent_window: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let _ = (handle, parent_window, options);
+        let _ = (parent_window, options);
         let (session, overlay_cursor) = {
             let sessions = self.runtime.screencast_sessions.lock().unwrap();
             let Some(session) = sessions.get(&session_handle) else {
@@ -620,7 +629,17 @@ impl ScreenCastBackend {
             }
             (session.app_id.clone(), session.overlay_cursor)
         };
-        if !self.runtime.approve(&session, "--confirm-screencast") {
+        let Ok(launch) = appimage_links::request_launch(connection, &header, &handle).await else {
+            return (2, HashMap::new());
+        };
+        let label = launch
+            .as_ref()
+            .map_or(session.as_str(), |app| app.id.as_str());
+        if !self.runtime.approve(
+            label,
+            "--confirm-screencast",
+            launch.as_ref().map(|app| app.scope.as_str()),
+        ) {
             return (1, HashMap::new());
         }
 
@@ -1393,7 +1412,7 @@ impl FileChooserBackend {
         handle: &OwnedObjectPath,
         id: String,
     ) -> Result<ChooserRecipient> {
-        if let Some(launch) = appimage_links::chooser_launch(connection, header, handle).await? {
+        if let Some(launch) = appimage_links::request_launch(connection, header, handle).await? {
             return Ok(ChooserRecipient {
                 id: launch.id.to_string(),
                 host_path: false,

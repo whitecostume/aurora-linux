@@ -287,6 +287,7 @@ impl App {
     }
 
     pub(super) fn poll_shell(&mut self) {
+        self.poll_web_launches();
         if self.shell_stream.is_none() {
             match self.shell_listener.accept() {
                 Ok((stream, _)) => {
