@@ -137,16 +137,11 @@ fi
     if grep -q '^DISPLAY=' "$FAKE_ENV"; then exit 1; fi
 )
 
+# Desktop launches must not inject application-specific CLI options.
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code
-if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-platform=wayland' ]]; then
-    echo "Flatpak test failed: VS Code must wait for the Wayland window" >&2
-    exit 1
-fi
+[[ "$(tail -1 "$FAKE_ARGS")" == com.visualstudio.code ]]
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code -- --ozone-platform=x11
-if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-platform=x11' ]]; then
-    echo "Flatpak test failed: VS Code ignored an explicit platform option" >&2
-    exit 1
-fi
+[[ "$(tail -2 "$FAKE_ARGS")" == $'com.visualstudio.code\n--ozone-platform=x11' ]]
 
 # Pass the selected file through the Flatpak document portal as exactly one
 # argument, even if its name contains whitespace or resembles an option.

@@ -4,10 +4,12 @@
 # be enabled. Flatpak's portal needs /usr/bin/flatpak to start renderers.
 # bash scripts/test-third-party.sh flatpak /path/to/test/flatpak [bin-dir]
 # bash scripts/test-third-party.sh appimage /path/to/LocalSend.AppImage [bin-dir]
+# bash scripts/test-third-party.sh appimage-qq /path/to/QQ.AppImage [bin-dir]
 # bash scripts/test-third-party.sh appimage-x11 /path/to/ksnip.AppImage [bin-dir]
 # The Flatpak directory must contain a Flathub installation of the app.
 # AURORA_THIRD_PARTY_FLATPAK_ID selects the app (default org.chromium.Chromium).
 # AURORA_THIRD_PARTY_NETWORK_PROMPTS=1 checks Chromium's first network request.
+# AURORA_THIRD_PARTY_KILL=1 tests parent death before the scene tears down.
 # AURORA_THIRD_PARTY_DOCUMENT=1 opens a test HTML file in Chromium via aurora-open.
 # It requires an empty /run/user/UID in a caller-provided private mount namespace.
 # AURORA_THIRD_PARTY_X11=1 starts XWayland for Flatpaks with X11 permissions.
@@ -117,6 +119,13 @@ wait_for_socket "$tmp/bus"
 case "$kind" in
     flatpak)
         id=${AURORA_THIRD_PARTY_FLATPAK_ID:-org.chromium.Chromium}
+        if [[ "$id" == com.visualstudio.code ]]; then
+            # Use Code's own folder dialog in this scene without a desktop picker.
+            profile="$HOME/.var/app/$id/config"
+            mkdir -p "$profile/Code/User"
+            touch "$profile/flatpak-vscode-first-run"
+            printf '{"files.simpleDialog.enable":true,"security.workspace.trust.enabled":false,"workbench.startupEditor":"none"}\n' >"$profile/Code/User/settings.json"
+        fi
         ln -s "$artifact" "$XDG_DATA_HOME/flatpak"
         flatpak_bin=${AURORA_FLATPAK:-flatpak}
         "$flatpak_bin" info --user "$id" >"$out/package.txt"
@@ -131,12 +140,16 @@ case "$kind" in
             fi
         fi
         ;;
-    appimage | appimage-x11)
+    appimage | appimage-qq | appimage-x11)
         if [[ "$kind" == appimage-x11 ]]; then
             test -x /usr/bin/xwayland-satellite && test -x /usr/bin/Xwayland
             id=ksnip
             image="$tmp/ksnip.AppImage"
             checksum=c9c992e6f08e594c9adca68ba71ac7dd0fe2722cae5bb5ce094c431344f7ed54
+        elif [[ "$kind" == appimage-qq ]]; then
+            id=qq_3.2.36_261216_x86_64_01
+            image="$tmp/QQ_3.2.36_261216_x86_64_01.AppImage"
+            checksum=c7867a1c505f3e7f4466d5551c96825238972ab6c7fe6e75e7555df72f44626c
         else
             id=localsend-1.19.1-linux-x86-64
             image="$tmp/LocalSend-1.19.1-linux-x86-64.AppImage"
@@ -336,6 +349,8 @@ elif [[ "$id" == com.qq.QQmusic ]]; then
         done
         ((colors > 2500))
     fi
+elif [[ "$kind" == appimage-qq ]]; then
+    wait_for_content qq
 elif [[ "$kind" == appimage ]]; then
     wait_for_content localsend
 fi
@@ -364,6 +379,66 @@ if [[ "$id" == org.chromium.Chromium ]]; then
     for code in 47 18 19 31 23 24 49 28; do tap "$code"; done
     expect_window 0 "$window" 12 'About Version' >/dev/null
     capture browser-version
+fi
+
+if [[ "$id" == com.visualstudio.code ]]; then
+    # Dismiss onboarding, then Ctrl+K Ctrl+O to reload the current window.
+    tap 1; sleep .6
+    key 29 1; tap 37; tap 24; key 29 0
+    sleep 1
+    key 29 1; tap 30; key 29 0
+    # /app/share/vscode
+    for code in 53 30 25 25 53 31 35 30 19 18 53 47 31 46 24 32 18; do tap "$code"; done
+    sleep .5
+    # Enter the selected directory, then confirm it.
+    tap 28; sleep .5; tap 28
+    window=$(expect_window 0 0 12 vscode)
+    wait_for_content folder
+    expect_window 0 "$window" 8 vscode >/dev/null
+fi
+
+if [[ ${AURORA_THIRD_PARTY_KILL:-0} == 1 ]]; then
+    # The scene owns a private PID namespace. Track only the launched tree,
+    # excluding unrelated session clients and services started by the bus.
+    launcher=$(grep -F " id=$id pid=" "$tmp/shell.log" | sed -n 's/.* pid=\([0-9]*\)$/\1/p')
+    python3 - "$launcher" <<'PY'
+import os, pathlib, select, signal, sys
+root = int(sys.argv[1])
+assert root > 1
+children = {}
+names = {}
+for path in pathlib.Path('/proc').glob('[0-9]*/status'):
+    try:
+        status = dict(line.split(':', 1) for line in path.read_text().splitlines())
+        pid = int(status['Pid'])
+        names[pid] = status['Name'].strip()
+        children.setdefault(int(status['PPid']), []).append(pid)
+    except FileNotFoundError:
+        continue
+tree = [root]
+for pid in tree:
+    tree.extend(children.get(pid, []))
+assert len(tree) >= 3, tree
+poll = select.poll()
+pending = {}
+for pid in tree:
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        continue
+    pending[fd] = (pid, names[pid])
+    poll.register(fd, select.POLLIN)
+os.kill(root, signal.SIGKILL)
+while pending:
+    events = poll.poll(5000)
+    assert events, f"Processes survived appd: {list(pending.values())}"
+    for fd, _ in events:
+        poll.unregister(fd)
+        pending.pop(fd)
+print(f"Parent death stopped the launch tree ({len(tree)} processes sampled)")
+PY
+    expect_window 0 -1 10
+    exit 0
 fi
 
 # dock-v2.css .dock-actions exposes the close control on the first row.

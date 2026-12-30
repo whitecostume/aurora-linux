@@ -265,33 +265,19 @@ impl Drop for ManagedChild {
     }
 }
 
-pub(crate) fn child_lifetime(command: &mut Command) {
-    let parent = unsafe { libc::getpid() };
-    unsafe { command.pre_exec(move || parent_death(parent)) };
-}
+pub(crate) use aurora_appd::child_lifetime;
 
 fn inherit(command: &mut Command, fd: RawFd) {
-    let parent = unsafe { libc::getpid() };
+    child_lifetime(command);
     // Only this descriptor crosses exec. Other control descriptors stay closed.
     unsafe {
         command.pre_exec(move || {
-            parent_death(parent)?;
             if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
-}
-
-fn parent_death(parent: libc::pid_t) -> io::Result<()> {
-    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if unsafe { libc::getppid() } != parent {
-        return Err(io::Error::from_raw_os_error(libc::ESRCH));
-    }
-    Ok(())
 }
 
 /// Runs inside a fresh user and network namespace, using namespace
@@ -368,80 +354,112 @@ pub fn enter(channel: RawFd, flatpak: bool, argv: &[OsString]) -> Result<()> {
     Err(error).context("starting the application in its private network")
 }
 
-/// The advertised Flatpak permissions stay offline so the host Flatpak portal
-/// cannot grant its descendants host networking. Only the initial app bwrap
-/// reuses the already isolated namespace, where the TAP is still disconnected.
-pub fn flatpak_bwrap() -> Result<()> {
+/// Only the main Flatpak sandbox gets the subreaper. The D-Bus proxy and
+/// other helper invocations must keep their original commands and mount sets.
+pub fn flatpak_bwrap(managed: bool) -> Result<()> {
+    use std::io::Seek;
+
     let args: Vec<_> = env::args_os().skip(1).collect();
     let mut bwrap = Command::new("/usr/bin/bwrap");
-    let mut rewritten = None;
-    if let [option, raw_fd, rest @ ..] = args.as_slice()
+    if let [option, raw_fd, separator, payload @ ..] = args.as_slice()
         && option == "--args"
+        && separator == "--"
+        && !payload.is_empty()
         && let Some(fd) = raw_fd
             .to_str()
             .and_then(|value| value.parse::<RawFd>().ok())
         && fd > 2
     {
-        // Use an independent read position in case the original argv is reused
-        // by other Flatpak helpers. Flatpak supplies a sealed NUL-separated fd.
+        // Open an independent offset so ordinary launches retain the original
+        // sealed Flatpak arguments, including all namespace and portal grants.
         let data = fs::read(format!("/proc/self/fd/{fd}"))?;
-        if data.ends_with(&[0]) {
-            let source: Vec<_> = data[..data.len() - 1].split(|&byte| byte == 0).collect();
+        if let Some(data) = data.strip_suffix(&[0]) {
+            let source: Vec<_> = data.split(|&byte| byte == 0).collect();
             if source
                 .windows(3)
                 .any(|args| args[0] == b"--ro-bind-data" && args[2] == b"/.flatpak-info")
-                && let Some(network_option) = source.iter().position(|arg| *arg == b"--unshare-net")
             {
-                let mut adjusted = memfd(c"aurora-bwrap-args")?;
-                let resolver = managed_network_resolver()?;
-                let mut index = 0;
-                while index < source.len() {
-                    if index == network_option {
-                        index += 1;
-                        continue;
-                    }
-                    // The host session helper provides a resolver that is
-                    // normally valid only in its own network namespace.
-                    if matches!(
-                        source.get(index..index + 3),
-                        Some([option, from, to])
-                            if *to == b"/etc/resolv.conf"
-                                && (*option == b"--symlink"
-                                    && *from == b"/run/host/monitor/resolv.conf"
-                                    || *option == b"--ro-bind" && *from == b"/etc/resolv.conf")
-                    ) {
-                        adjusted.write_all(b"--ro-bind\0")?;
-                        adjusted.write_all(resolver.as_os_str().as_bytes())?;
-                        adjusted.write_all(b"\0/etc/resolv.conf\0")?;
-                        index += 3;
-                        continue;
-                    }
-                    adjusted.write_all(source[index])?;
-                    adjusted.write_all(&[0])?;
-                    index += 1;
-                }
-                use std::io::Seek;
-                adjusted.rewind()?;
-                let new_fd = adjusted.as_raw_fd();
-                bwrap.args(["--args", &new_fd.to_string()]).args(rest);
-                // exec uses the replacement fd. Keep all other Flatpak fds
-                // intact, including fds referred to from within the arguments.
+                let adjusted = if managed {
+                    managed_args(&source)?
+                } else {
+                    None
+                };
+                let mut helper = memfd(c"aurora-init")?;
+                helper.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/aurora-init")))?;
+                helper.rewind()?;
+                let helper_fd = helper.as_raw_fd();
+                let args_fd = adjusted.as_ref().map_or(fd, AsRawFd::as_raw_fd);
+                const INIT: &str = "/run/aurora-init";
+                bwrap
+                    .args([
+                        "--args",
+                        &args_fd.to_string(),
+                        "--perms",
+                        "0555",
+                        "--ro-bind-data",
+                        &helper_fd.to_string(),
+                        INIT,
+                        "--",
+                        INIT,
+                    ])
+                    .args(payload);
+                // SAFETY: both files live through exec. Only async-signal-safe
+                // fcntl calls run in the pre-exec hook.
                 unsafe {
                     bwrap.pre_exec(move || {
-                        if libc::fcntl(new_fd, libc::F_SETFD, 0) < 0 {
-                            return Err(io::Error::last_os_error());
+                        for fd in [args_fd, helper_fd] {
+                            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                                return Err(io::Error::last_os_error());
+                            }
                         }
                         Ok(())
                     });
                 }
-                rewritten = Some(adjusted);
+                return Err(bwrap.exec()).context("starting the Flatpak sandbox");
             }
         }
     }
-    if rewritten.is_none() {
-        bwrap.args(&args);
+    Err(bwrap.args(&args).exec()).context("starting Flatpak's bubblewrap")
+}
+
+/// Keep the advertised Flatpak permissions offline. Only the initial sandbox
+/// reuses the isolated network namespace where the TAP is still disconnected.
+fn managed_args(source: &[&[u8]]) -> Result<Option<File>> {
+    use std::io::Seek;
+    let Some(network_option) = source.iter().position(|arg| *arg == b"--unshare-net") else {
+        return Ok(None);
+    };
+    let resolver = managed_network_resolver()?;
+    let mut adjusted = memfd(c"aurora-bwrap-args")?;
+    let mut index = 0;
+    while index < source.len() {
+        if index == network_option {
+            index += 1;
+            continue;
+        }
+        // The host session helper provides a resolver that is
+        // normally valid only in its own network namespace.
+        if matches!(
+            source.get(index..index + 3),
+            Some([option, from, to])
+                if *to == b"/etc/resolv.conf"
+                    && (*option == b"--symlink"
+                        && *from == b"/run/host/monitor/resolv.conf"
+                        || *option == b"--ro-bind" && *from == b"/etc/resolv.conf")
+        ) {
+            adjusted.write_all(b"--ro-bind\0")?;
+            adjusted.write_all(resolver.as_os_str().as_bytes())?;
+            adjusted.write_all(b"\0/etc/resolv.conf\0")?;
+            index += 3;
+            continue;
+        }
+        adjusted.write_all(source[index])?;
+        adjusted.write_all(&[0])?;
+        index += 1;
     }
-    Err(bwrap.exec()).context("starting Flatpak's bubblewrap")
+
+    adjusted.rewind()?;
+    Ok(Some(adjusted))
 }
 
 fn memfd(name: &std::ffi::CStr) -> io::Result<File> {

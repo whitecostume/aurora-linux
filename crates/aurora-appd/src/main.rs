@@ -20,6 +20,7 @@ mod appimage_x11;
 mod autostart;
 mod glycin;
 mod ime_bus;
+mod lifetime;
 mod network_consent;
 mod screenshot;
 mod web_link;
@@ -181,6 +182,13 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
+    #[command(hide = true)]
+    Supervise {
+        #[arg(long)]
+        exec_result: Option<OsString>,
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Internal: raise the OOM score and exec the payload.
     #[command(hide = true)]
     OomExec {
@@ -271,7 +279,12 @@ fn main() -> Result<()> {
         .and_then(|name| Path::new(name).file_name())
         == Some(OsStr::new(network_consent::FLATPAK_BWRAP))
     {
-        return network_consent::flatpak_bwrap();
+        return network_consent::flatpak_bwrap(true);
+    }
+    // Ordinary launches use this executable directly. Only the network
+    // helper above may substitute the isolated network namespace.
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--args")) {
+        return network_consent::flatpak_bwrap(false);
     }
     let args = Args::parse();
     match args.command {
@@ -359,6 +372,18 @@ fn main() -> Result<()> {
             command,
             exec_result,
         } => exec_sandboxed(command, exec_result),
+        Command::Supervise {
+            command,
+            exec_result,
+        } => {
+            let marker = take_exec_result(exec_result.as_deref());
+            let (program, args) = command.split_first().context("missing payload")?;
+            let mut payload = appimage_x11::payload_command(program, args)?;
+            let status = lifetime::run(&mut payload).inspect_err(|err| {
+                report_exec_error(err, marker.as_ref());
+            })?;
+            exit(lifetime::exit_code(status))
+        }
         Command::AppImageExec {
             command,
             exec_result,

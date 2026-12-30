@@ -602,6 +602,26 @@ impl DbusProxy {
     }
 }
 
+/// Tie a host helper to its owner even if SIGKILL skips the normal Drop path.
+pub fn child_lifetime(command: &mut Command) {
+    use std::{io, os::unix::process::CommandExt};
+
+    let parent = std::process::id();
+    // SAFETY: the hook uses only Linux syscalls and constructs errors without
+    // allocation. Recheck the parent to cover its death between fork and prctl.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 fn spawn_xdg_dbus_proxy(
     address: &OsStr,
     socket: &Path,
@@ -670,6 +690,7 @@ fn spawn_xdg_dbus_proxy(
         command.arg(format!("--see={name}"));
     }
     command.stdout(Stdio::null()).stderr(Stdio::null());
+    child_lifetime(&mut command);
     let mut child = command.spawn().context("starting xdg-dbus-proxy")?;
     for _ in 0..200 {
         if socket.exists() {
@@ -1658,6 +1679,10 @@ impl Sandbox {
         if private_x11 {
             command.args(["--", "/run/aurora-exec", "app-image-exec"]);
         }
+        if appimage.is_some() {
+            // Keep private X11 outside the payload tree so it cannot delay shutdown.
+            command.args(["--", "/run/aurora-exec", "supervise"]);
+        }
         if let Some(name) = exec_result {
             command.arg("--exec-result").arg(name);
         }
@@ -1802,7 +1827,7 @@ fn build_flatpak_command_with_drm(
     // at oom_score_adj=500 and is killed before the session. flatpak's own
     // bwrap must keep mount/unshare, so this is not the seccomp wrapper.
     let runner = env::current_exe().unwrap_or_else(|_| PathBuf::from("aurora-appd"));
-    let mut command = Command::new(runner);
+    let mut command = Command::new(&runner);
     command
         .arg("oom-exec")
         .arg("--")
@@ -1871,29 +1896,6 @@ fn build_flatpak_command_with_drm(
         command.arg("--env=WGPU_BACKEND=vulkan");
     }
     command.arg(id.as_str());
-    if id.as_str() == "com.visualstudio.code" {
-        // This export launches Code through its CLI, which otherwise exits
-        // after spawning the GUI. Flatpak's --die-with-parent and the network
-        // consent supervisor both rely on the launcher staying alive.
-        if !arguments
-            .iter()
-            .any(|argument| argument == "--wait" || argument == "-w")
-        {
-            command.arg("--wait");
-        }
-        // The Flathub wrapper defaults to X11 even when Wayland is available.
-        if policy.wayland
-            && env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
-            && !arguments.iter().any(|argument| {
-                argument == "--ozone-platform"
-                    || argument
-                        .as_encoded_bytes()
-                        .starts_with(b"--ozone-platform=")
-            })
-        {
-            command.arg("--ozone-platform=wayland");
-        }
-    }
     if id.as_str() == "org.ppsspp.PPSSPP"
         && fs::read_to_string("/sys/class/dmi/id/product_name")
             .is_ok_and(|name| name.trim() == "VirtualBox")
@@ -1910,6 +1912,7 @@ fn build_flatpak_command_with_drm(
         command.arg("@@").arg(file).arg("@@");
     }
     let mut command = wrap_in_user_scope(command, id.as_str(), policy);
+    command.env("FLATPAK_BWRAP", runner);
     // Flatpak uses the host DISPLAY to locate the XWayland socket only for
     // packages whose existing permissions allow it.
     if let Some(display) = session_xwayland_display() {
@@ -2349,27 +2352,6 @@ mod tests {
         assert!(!isolated_args.contains(&"--talk-name=org.example.Helper".to_string()));
         assert!(!isolated_args.contains(&"--own-name=org.kde.*".to_string()));
         assert!(!isolated_args.contains(&"--bus-address".to_string()));
-    }
-
-    #[test]
-    fn vscode_keeps_its_launcher_alive_with_or_without_network_consent() {
-        let id = AppId::parse("com.visualstudio.code").unwrap();
-        for managed in [false, true] {
-            let command = build_flatpak_command(
-                &id,
-                &AppPolicy::default(),
-                &[],
-                None,
-                FlatpakTarget::default(),
-                managed,
-            );
-            assert!(command.get_args().any(|argument| argument == "--wait"));
-            assert!(
-                command
-                    .get_args()
-                    .any(|argument| argument == "--die-with-parent")
-            );
-        }
     }
 
     #[test]
