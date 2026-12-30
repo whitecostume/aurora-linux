@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
+  "notes": "## What's New\n\n- AppImages can request permission to take screenshots through Aurora's desktop portal. Allow a single capture or grant ongoing access for the installed AppImage. You can revoke ongoing access in Settings. Replacing the AppImage requires a new grant.\n- Image previews run in more tightly restricted decoder processes.\n- Rime dictionary imports validate existing entries and enforce size limits before merging. If validation fails or an import exceeds the limits, your existing dictionary is preserved."
+}
