@@ -25,6 +25,20 @@ pub const MAX_WORD_CHARS: usize = 64;
 /// Maximum pinyin code length in ASCII bytes.
 pub const MAX_CODE_BYTES: usize = 128;
 
+const RIME_DICT_HEADER: &str = "# Aurora user-imported dictionary (Sogou .scel / .txt)\n\
+    ---\n\
+    name: aurora_user_imported\n\
+    version: \"1\"\n\
+    sort: by_weight\n\
+    ...\n";
+
+// The accumulated dictionary can exceed the limit for a single imported file.
+// Each rendered row has at most 4 bytes per word scalar, ASCII pinyin,
+// a 10-digit u32 weight, two tabs and a newline.
+const MAX_STORED_DICT_BYTES: u64 = (RIME_DICT_HEADER.len()
+    + MAX_IMPORT_ENTRIES * (MAX_WORD_CHARS * 4 + MAX_CODE_BYTES + 10 + 3))
+    as u64;
+
 const SCEL_MAGIC_V1: [u8; 8] = [0x40, 0x15, 0x00, 0x00, 0x44, 0x43, 0x53, 0x01];
 const SCEL_MAGIC_V2: [u8; 8] = [0x40, 0x15, 0x00, 0x00, 0x45, 0x43, 0x53, 0x01];
 const SCEL_PY_OFFSET: usize = 0x1540;
@@ -371,14 +385,7 @@ fn fd_path(dir: &File) -> PathBuf {
 
 /// Render a Rime `aurora_user_imported.dict.yaml` document from deduplicated entries.
 pub fn render_rime_dict_yaml(entries: &[DictEntry]) -> String {
-    let mut out = String::from(
-        "# Aurora user-imported dictionary (Sogou .scel / .txt)\n\
-         ---\n\
-         name: aurora_user_imported\n\
-         version: \"1\"\n\
-         sort: by_weight\n\
-         ...\n",
-    );
+    let mut out = String::from(RIME_DICT_HEADER);
     for entry in entries {
         out.push_str(&entry.word);
         out.push('\t');
@@ -390,10 +397,72 @@ pub fn render_rime_dict_yaml(entries: &[DictEntry]) -> String {
     out
 }
 
-/// Parse existing `aurora_user_imported.dict.yaml` entries if present.
-fn parse_existing_rime_dict(text: &str) -> Vec<DictEntry> {
-    let body = text.split_once("\n...\n").map(|(_, b)| b).unwrap_or(text);
-    parse_txt_dict(body).map(|(e, _)| e).unwrap_or_default()
+/// Read the managed format without the external importer's size limit or
+/// permissive skipping/normalization: any bad stored row must prevent a rewrite.
+fn parse_existing_rime_dict(text: &str) -> Result<Vec<DictEntry>> {
+    ensure!(
+        text.len() as u64 <= MAX_STORED_DICT_BYTES,
+        "stored Rime dictionary exceeds safety limit"
+    );
+    let body = text
+        .strip_prefix(RIME_DICT_HEADER)
+        .context("invalid imported Rime dictionary header")?;
+    let mut entries = Vec::new();
+    for (index, line) in body.lines().enumerate() {
+        ensure!(
+            entries.len() < MAX_IMPORT_ENTRIES,
+            "stored Rime dictionary has too many entries"
+        );
+        let mut fields = line.split('\t');
+        let word = fields.next().unwrap_or_default();
+        let pinyin = fields.next().unwrap_or_default();
+        let weight = fields.next().and_then(|value| value.parse::<u32>().ok());
+        ensure!(
+            !word.is_empty()
+                && word.chars().count() <= MAX_WORD_CHARS
+                && !word.starts_with(['#', '"'])
+                && !word.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+                })
+                && pinyin.len() <= MAX_CODE_BYTES
+                && sanitize_pinyin(pinyin).as_deref() == Some(pinyin)
+                && weight.is_some_and(|value| value > 0)
+                && fields.next().is_none(),
+            "invalid stored Rime dictionary row {}",
+            index + 1
+        );
+        entries.push(DictEntry {
+            word: word.to_owned(),
+            pinyin: pinyin.to_owned(),
+            weight: weight.context("missing stored Rime dictionary weight")?,
+        });
+    }
+    Ok(entries)
+}
+
+fn read_existing_rime_dict(target: &Path) -> Result<Vec<DictEntry>> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(target)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "expected a regular stored Rime dictionary"
+    );
+    ensure!(
+        metadata.len() <= MAX_STORED_DICT_BYTES,
+        "stored Rime dictionary exceeds safety limit"
+    );
+    let mut text = String::new();
+    file.take(MAX_STORED_DICT_BYTES + 1)
+        .read_to_string(&mut text)?;
+    parse_existing_rime_dict(&text)
 }
 
 /// Import a Sogou `.scel` or `.txt` dictionary file into the user's Rime
@@ -427,42 +496,50 @@ pub fn import_dictionary_file(path: &Path) -> Result<ImportReport> {
     let rime_dir = open_dir_nofollow(&fd_path(&fc).join("rime"))?;
     rime_dir.lock()?;
 
-    let dir_fd = fd_path(&rime_dir);
-    let target = dir_fd.join("aurora_user_imported.dict.yaml");
-    let mut merged = match fs::read_to_string(&target) {
-        Ok(existing) => parse_existing_rime_dict(&existing),
-        Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e.into()),
-    };
+    let entries_written = merge_rime_dict(&fd_path(&rime_dir), parsed)?;
+
+    Ok(ImportReport {
+        format,
+        meta,
+        entries_parsed,
+        entries_written,
+        skipped,
+        rime_dict_path: Some(data.join("fcitx5/rime/aurora_user_imported.dict.yaml")),
+    })
+}
+
+// The caller holds the Rime directory lock for the entire read/merge/write.
+fn merge_rime_dict(dir: &Path, parsed: Vec<DictEntry>) -> Result<usize> {
+    let target = dir.join("aurora_user_imported.dict.yaml");
+    let mut merged = read_existing_rime_dict(&target)
+        .context("reading existing Rime dictionary; original file kept")?;
 
     let mut seen: HashSet<(String, String)> = merged
         .iter()
         .map(|e| (e.word.clone(), e.pinyin.clone()))
         .collect();
     for entry in parsed {
-        if merged.len() >= MAX_IMPORT_ENTRIES {
-            break;
-        }
         if seen.insert((entry.word.clone(), entry.pinyin.clone())) {
+            ensure!(
+                merged.len() < MAX_IMPORT_ENTRIES,
+                "merged Rime dictionary exceeds entry limit; original file kept"
+            );
             merged.push(entry);
         }
     }
 
     let rendered = render_rime_dict_yaml(&merged);
-    let mut tmp = NamedTempFile::new_in(&dir_fd)?;
+    ensure!(
+        rendered.len() as u64 <= MAX_STORED_DICT_BYTES,
+        "merged Rime dictionary exceeds safety limit; original file kept"
+    );
+    let mut tmp = NamedTempFile::new_in(dir)?;
     tmp.write_all(rendered.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist(&target)
         .map_err(|e| anyhow::anyhow!("persisting imported Rime dict: {}", e.error))?;
 
-    Ok(ImportReport {
-        format,
-        meta,
-        entries_parsed,
-        entries_written: merged.len(),
-        skipped,
-        rime_dict_path: Some(data.join("fcitx5/rime/aurora_user_imported.dict.yaml")),
-    })
+    Ok(merged.len())
 }
 
 /// Verify an independently distributed offline dictionary / language-model
@@ -520,6 +597,121 @@ pub fn verify_dict_pack(dir: &Path, manifest: &DictPackManifest) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merges_large_imports_without_losing_previous_entries() {
+        use std::fmt::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("aurora_user_imported.dict.yaml");
+        let prefix = "\u{754c}".repeat(58);
+        for batch in 0..2 {
+            let mut input = String::new();
+            for index in batch * 100_000..(batch + 1) * 100_000 {
+                writeln!(input, "{prefix}{index:06}\tni\t1").unwrap();
+            }
+            assert!((input.len() as u64) < MAX_IMPORT_BYTES);
+            let (entries, skipped) = parse_txt_dict(&input).unwrap();
+            assert_eq!(skipped, 0);
+            assert_eq!(entries.len(), 100_000);
+            assert_eq!(
+                merge_rime_dict(dir.path(), entries).unwrap(),
+                (batch + 1) * 100_000
+            );
+        }
+        assert!(fs::metadata(&target).unwrap().len() > MAX_IMPORT_BYTES);
+
+        // Re-import one duplicate alongside a new word after the persisted
+        // file has crossed the external input limit.
+        let input = format!("{prefix}000000\tni\t9\nnew\txin\t3\n");
+        let (entries, _) = parse_txt_dict(&input).unwrap();
+        assert_eq!(merge_rime_dict(dir.path(), entries).unwrap(), 200_001);
+        let stored = read_existing_rime_dict(&target).unwrap();
+        assert_eq!(stored.len(), 200_001);
+        for (index, entry) in stored[..200_000].iter().enumerate() {
+            assert_eq!(entry.word, format!("{prefix}{index:06}"));
+            assert_eq!(entry.pinyin, "ni");
+            assert_eq!(entry.weight, 1);
+        }
+        assert_eq!(stored.last().unwrap().word, "new");
+        assert_eq!(stored.last().unwrap().weight, 3);
+    }
+
+    #[test]
+    fn rejects_bad_stored_dictionary_without_replacing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("aurora_user_imported.dict.yaml");
+        let (incoming, _) = parse_txt_dict("new\txin\t3\n").unwrap();
+        let partially_invalid = format!("{RIME_DICT_HEADER}old\tjiu\t2\nbad row\n");
+        for original in [
+            b"".as_slice(),
+            b"unexpected header\nold\tjiu\t2\n",
+            b"\xff",
+            partially_invalid.as_bytes(),
+        ] {
+            fs::write(&target, original).unwrap();
+            assert!(merge_rime_dict(dir.path(), incoming.clone()).is_err());
+            assert_eq!(fs::read(&target).unwrap(), original);
+        }
+
+        // A legitimately empty, generated dictionary is distinct from a
+        // malformed or truncated file.
+        fs::write(&target, render_rime_dict_yaml(&[])).unwrap();
+        assert_eq!(merge_rime_dict(dir.path(), incoming).unwrap(), 1);
+    }
+
+    #[test]
+    fn rejects_oversized_stored_file_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("aurora_user_imported.dict.yaml");
+        let file = File::create(&target).unwrap();
+        file.set_len(MAX_STORED_DICT_BYTES + 1).unwrap();
+        let (incoming, _) = parse_txt_dict("new\txin\t3\n").unwrap();
+        let error = merge_rime_dict(dir.path(), incoming).unwrap_err();
+        assert!(format!("{error:#}").contains("exceeds safety limit"));
+        assert_eq!(
+            fs::metadata(&target).unwrap().len(),
+            MAX_STORED_DICT_BYTES + 1
+        );
+    }
+
+    #[test]
+    fn full_dictionary_rejects_new_unique_rows_but_accepts_duplicates() {
+        use std::fmt::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("aurora_user_imported.dict.yaml");
+        let mut original = RIME_DICT_HEADER.to_owned();
+        for index in 0..MAX_IMPORT_ENTRIES {
+            writeln!(original, "word{index}\tni\t1").unwrap();
+        }
+        fs::write(&target, &original).unwrap();
+        let (incoming, _) = parse_txt_dict("word0\tni\t9\nnew\txin\t3\n").unwrap();
+        assert!(merge_rime_dict(dir.path(), incoming).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+
+        let (duplicate, _) = parse_txt_dict("word0\tni\t9\n").unwrap();
+        assert_eq!(
+            merge_rime_dict(dir.path(), duplicate).unwrap(),
+            MAX_IMPORT_ENTRIES
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    }
+
+    #[test]
+    fn stored_rows_round_trip_without_import_normalization() {
+        let entries = vec![DictEntry {
+            // A SCEL word can begin with a semicolon. It is not a comment
+            // in the managed TSV format and must survive subsequent merges.
+            word: ";word".into(),
+            pinyin: "ni hao".into(),
+            weight: u32::MAX,
+        }];
+        assert_eq!(
+            parse_existing_rime_dict(&render_rime_dict_yaml(&entries)).unwrap(),
+            entries
+        );
+    }
 
     /// Synthesize a minimal spec-compliant Sogou `.scel` binary fixture.
     fn build_test_scel(name: &str, words: &[(&[&str], &str, u16)]) -> Vec<u8> {
