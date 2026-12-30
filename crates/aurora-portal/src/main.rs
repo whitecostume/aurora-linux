@@ -10,6 +10,7 @@
 
 mod access;
 mod app_chooser;
+mod appimage_capture;
 mod clipboard;
 mod docs;
 mod file_manager;
@@ -1935,6 +1936,17 @@ fn main() -> Result<()> {
             },
         )
         .context("exporting notification interface")?
+        .serve_at(
+            OBJECT_PATH,
+            appimage_capture::Capture {
+                picker: picker.clone(),
+                backend: ScreenshotBackend {
+                    control: control_socket.clone(),
+                    directory: screenshot_directory.clone(),
+                },
+            },
+        )
+        .context("exporting AppImage capture")?
         .serve_at(
             OBJECT_PATH,
             ScreenshotBackend {

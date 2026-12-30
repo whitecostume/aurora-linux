@@ -32,3 +32,6 @@ picker-all-files = Todos los archivos
 picker-filter-label = Tipo
 picker-folders = Carpetas
 picker-path-placeholder = Introduce la ruta y pulsa Intro
+picker-perm-screenshot-heading = ¿Permitir una captura de pantalla?
+picker-perm-screenshot-request = quiere capturar toda la pantalla.
+picker-perm-screenshot-note = Se compartirá una sola imagen que puede incluir otras ventanas.

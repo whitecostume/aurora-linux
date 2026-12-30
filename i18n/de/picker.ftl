@@ -32,3 +32,6 @@ picker-all-files = Alle Dateien
 picker-filter-label = Typ
 picker-folders = Ordner
 picker-path-placeholder = Pfad eingeben und Enter drücken
+picker-perm-screenshot-heading = Bildschirmfoto erlauben?
+picker-perm-screenshot-request = möchte den ganzen Bildschirm aufnehmen.
+picker-perm-screenshot-note = Ein Bild wird geteilt. Andere Fenster können sichtbar sein.

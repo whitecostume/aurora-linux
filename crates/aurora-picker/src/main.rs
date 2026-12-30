@@ -5,6 +5,7 @@
 //! writes the chosen absolute path to `--out`.
 
 mod font;
+mod permission;
 mod picker_l10n {
     include!(concat!(env!("OUT_DIR"), "/i18n_picker.rs"));
 }
@@ -52,16 +53,10 @@ const CONFIRM_BUTTON_H: i32 = 40;
 const NETWORK_WIDTH: u32 = 448;
 const NETWORK_HEIGHT: u32 = 194;
 const NETWORK_INSET: i32 = 24;
-const NETWORK_BUTTON_X: i32 = 120;
-const NETWORK_BUTTON_Y: i32 = 142;
 const NETWORK_BUTTON_W: i32 = 96;
 const NETWORK_BUTTON_H: i32 = 32;
 const NETWORK_BUTTON_GAP: i32 = 8;
 const NETWORK_RESULTS: [i32; 3] = [11, 0, 10];
-
-fn permission_button_x(index: usize, count: usize) -> i32 {
-    NETWORK_BUTTON_X + (3 + index - count) as i32 * (NETWORK_BUTTON_W + NETWORK_BUTTON_GAP)
-}
 
 fn confirm_button_x(index: usize) -> i32 {
     28 + index as i32 * (CONFIRM_BUTTON_W + 18)
@@ -76,6 +71,7 @@ enum ConfirmMode {
     Remote,
     ScreenCast,
     Network,
+    Screenshot,
     Camera,
 }
 
@@ -84,7 +80,7 @@ impl ConfirmMode {
         match self {
             Self::Remote => "Remote control request".to_string(),
             Self::ScreenCast => "Screen sharing request".to_string(),
-            Self::Network => picker_l10n::t(picker_l10n::Key::PickerPermTitle),
+            Self::Network | Self::Screenshot => picker_l10n::t(picker_l10n::Key::PickerPermTitle),
             Self::Camera => picker_l10n::t(picker_l10n::Key::PickerPermTitle),
         }
     }
@@ -93,14 +89,14 @@ impl ConfirmMode {
         match self {
             Self::Remote => "wants to control your keyboard and pointer.",
             Self::ScreenCast => "wants to share your screen.",
-            Self::Network | Self::Camera => "",
+            Self::Network | Self::Screenshot | Self::Camera => "",
         }
     }
 
     fn permission_actions(self) -> Option<&'static [i32]> {
         match self {
             Self::Network => Some(&NETWORK_RESULTS),
-            Self::Camera => Some(&[11, 0]),
+            Self::Camera | Self::Screenshot => Some(&[11, 0]),
             _ => None,
         }
     }
@@ -136,7 +132,7 @@ fn camera_labels() -> [String; 7] {
 #[command(name = "aurora-picker", about = "Choose a file for an application")]
 struct Args {
     /// Inspect a TrueType file and offer to install it for this user.
-    #[arg(long, conflicts_with_all = ["out", "save", "directory", "confirm_remote", "confirm_screencast", "confirm_network", "confirm_camera"])]
+    #[arg(long, conflicts_with_all = ["out", "save", "directory", "confirm_remote", "confirm_screencast", "confirm_network", "confirm_camera", "confirm_screenshot"])]
     install_font: Option<PathBuf>,
     /// Directory to show first.
     #[arg(long, default_value = ".")]
@@ -166,6 +162,9 @@ struct Args {
     /// Show the camera permission card for a portal request.
     #[arg(long, conflicts_with = "confirm_network")]
     confirm_camera: bool,
+    /// Approve exactly one desktop capture. Never persist the decision.
+    #[arg(long, conflicts_with_all = ["confirm_network","confirm_camera","confirm_remote","confirm_screencast","out"])]
+    confirm_screenshot: bool,
     /// Application id shown on the consent card.
     #[arg(long, default_value = "An application")]
     app: String,
@@ -224,7 +223,9 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let settings = Settings::load();
     i18n::set_language(settings.language);
-    let confirm_mode = if args.confirm_network {
+    let confirm_mode = if args.confirm_screenshot {
+        Some(ConfirmMode::Screenshot)
+    } else if args.confirm_network {
         Some(ConfirmMode::Network)
     } else if args.confirm_camera {
         Some(ConfirmMode::Camera)
@@ -359,8 +360,7 @@ fn main() -> Result<()> {
         confirm: confirm_mode.map(|mode| (mode, args.app.clone())),
         confirm_allowed: false,
         network_result: 1,
-        network_focus: 0,
-        network_keyboard_focus: false,
+        buttons: permission::Buttons::default(),
         network_theme: Theme::from(&settings),
         dir_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
@@ -411,8 +411,7 @@ struct App {
     confirm: Option<(ConfirmMode, String)>,
     confirm_allowed: bool,
     network_result: i32,
-    network_focus: usize,
-    network_keyboard_focus: bool,
+    buttons: permission::Buttons,
     network_theme: Theme,
     dir_transition: aurora_ui::widgets::motion::ViewTransition<PathBuf>,
 }
@@ -1295,8 +1294,16 @@ impl App {
     }
 
     fn draw_confirm(&mut self, mode: ConfirmMode, app: &str, output_scale: f32) -> SceneNode {
-        if let Some(actions) = mode.permission_actions() {
-            return self.draw_permission(app, mode, actions.len(), output_scale);
+        if mode.permission_actions().is_some() {
+            return permission::layout(
+                &self.text,
+                self.network_theme,
+                &self.buttons,
+                app,
+                mode,
+                output_scale,
+            )
+            .root;
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -1358,109 +1365,6 @@ impl App {
                             .child(btn("Deny", [0x2A, 0x2F, 0x3A, 255])),
                     ),
             );
-        layout_at_scale(
-            root,
-            width,
-            height,
-            Some(&self.text),
-            &mut IdGen::new(1),
-            output_scale,
-        )
-        .root
-    }
-
-    fn draw_permission(
-        &mut self,
-        app: &str,
-        mode: ConfirmMode,
-        count: usize,
-        output_scale: f32,
-    ) -> SceneNode {
-        let width = NETWORK_WIDTH as i32;
-        let height = NETWORK_HEIGHT as i32;
-        let theme = self.network_theme;
-        let labels = if mode == ConfirmMode::Camera {
-            camera_labels()
-        } else {
-            network_labels()
-        };
-        let body = TextStyle::new(12.0, 18.0, "Inter");
-        let app_style = body.weight(WEIGHT_LABEL);
-        let btn_style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
-
-        let mut btn_row = Element::row()
-            .w_full()
-            .justify_content(LayoutJustify::END)
-            .gap(NETWORK_BUTTON_GAP as f32);
-        for (index, label) in labels[labels.len() - count..].iter().enumerate() {
-            let (fill, foreground) = if index + 1 == count {
-                (theme.accent, theme.on_accent)
-            } else {
-                (theme.card(), theme.text)
-            };
-            let mut b = Element::row()
-                .size(NETWORK_BUTTON_W as f32, NETWORK_BUTTON_H as f32)
-                .radius(8.0)
-                .bg(fill)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .interactive()
-                .cursor(CursorHint::Pointer)
-                .child(
-                    Element::label(
-                        SceneLabel::new(label.clone(), btn_style)
-                            .color(foreground)
-                            .align(TextAlign::Center)
-                            .single_line()
-                            .vertical_center(),
-                    )
-                    .h_full(),
-                );
-            if self.network_keyboard_focus && self.network_focus == index {
-                b = b.border(theme.accent, 2.0);
-            }
-            btn_row = btn_row.child(b);
-        }
-
-        let root = Element::column()
-            .size(width as f32, height as f32)
-            .bg(theme.surface)
-            .padding(22.0, NETWORK_INSET as f32, 20.0, NETWORK_INSET as f32)
-            .child(
-                Element::text(
-                    labels[1].clone(),
-                    TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
-                )
-                .h(24.0)
-                .text_color(theme.text)
-                .single_line(),
-            )
-            .child(
-                Element::row()
-                    .w_full()
-                    .margin(9.0, 0.0, 0.0, 0.0)
-                    .child(
-                        Element::text(app, app_style)
-                            .text_color(theme.text)
-                            .single_line(),
-                    )
-                    .child(
-                        Element::text(format!(" {}", labels[2]), body)
-                            .text_color(theme.text_2)
-                            .single_line()
-                            .flex_1()
-                            .min_w(0.0),
-                    ),
-            )
-            .child(
-                Element::text(labels[3].clone(), body)
-                    .margin(9.0, 0.0, 0.0, 0.0)
-                    .text_color(theme.text_2)
-                    .max_lines(2),
-            )
-            .child(Element::spacer())
-            .child(btn_row);
-
         layout_at_scale(
             root,
             width,
@@ -1586,7 +1490,12 @@ impl AuroraApp for App {
         }
     }
 
-    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+    fn cursor_hint_at(&self, hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        if let Some((mode, _)) = &self.confirm
+            && permission::action(*mode, hit).is_some()
+        {
+            return CursorHint::Pointer;
+        }
         if self.editing_path && self.last_path_bar.contains(x as i32, y as i32) {
             return CursorHint::Text;
         }
@@ -1605,31 +1514,39 @@ impl AuroraApp for App {
             }
             return;
         }
-        if self.confirm.is_some() {
+        if let Some((mode, _)) = &self.confirm {
+            if let Some(actions) = mode.permission_actions() {
+                let target = permission::action(*mode, event.hit.as_ref());
+                let previous = self.buttons.hover;
+                self.buttons.hover = target;
+                match event.kind {
+                    AppPointerKind::Leave { .. } => {
+                        self.buttons.hover = None;
+                        self.buttons.pressed = None;
+                    }
+                    AppPointerKind::Press { button: 0x110, .. } => {
+                        self.buttons.pressed = target;
+                        self.buttons.focus = None;
+                    }
+                    AppPointerKind::Release { button: 0x110, .. } => {
+                        if let Some(i) = self.buttons.pressed.take().filter(|i| Some(*i) == target)
+                        {
+                            self.network_result = actions[i];
+                            self.exit = true;
+                            ctx.request_exit();
+                            return;
+                        }
+                    }
+                    _ if previous == target => return,
+                    _ => {}
+                }
+                ctx.request_redraw();
+                return;
+            }
             let AppPointerKind::Press { button: 0x110, .. } = event.kind else {
                 return;
             };
             let (x, y) = (event.x, event.y);
-            if let Some(actions) = self
-                .confirm
-                .as_ref()
-                .and_then(|(mode, _)| mode.permission_actions())
-            {
-                if (f64::from(NETWORK_BUTTON_Y)..f64::from(NETWORK_BUTTON_Y + NETWORK_BUTTON_H))
-                    .contains(&y)
-                {
-                    for (index, result) in actions.iter().enumerate() {
-                        let left = permission_button_x(index, actions.len());
-                        if (f64::from(left)..f64::from(left + NETWORK_BUTTON_W)).contains(&x) {
-                            self.network_result = *result;
-                            self.exit = true;
-                            ctx.request_exit();
-                            break;
-                        }
-                    }
-                }
-                return;
-            }
             let top = confirm_button_y(self.height as i32) as f64;
             let bottom = top + CONFIRM_BUTTON_H as f64;
             if y >= top && y < bottom {
@@ -1812,20 +1729,17 @@ impl AuroraApp for App {
             {
                 match event.keysym {
                     Keysym::Tab | Keysym::Right => {
-                        if self.network_keyboard_focus {
-                            self.network_focus = (self.network_focus + 1) % actions.len();
-                        }
-                        self.network_keyboard_focus = true;
+                        self.buttons.focus =
+                            Some(self.buttons.focus.map_or(0, |i| (i + 1) % actions.len()));
                     }
                     Keysym::ISO_Left_Tab | Keysym::Left => {
-                        self.network_focus =
-                            (self.network_focus + actions.len() - 1) % actions.len();
-                        self.network_keyboard_focus = true;
+                        self.buttons.focus = Some(
+                            (self.buttons.focus.unwrap_or(0) + actions.len() - 1) % actions.len(),
+                        );
                     }
-                    Keysym::Return | Keysym::KP_Enter | Keysym::space
-                        if self.network_keyboard_focus =>
-                    {
-                        self.network_result = actions[self.network_focus];
+                    Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                        let Some(i) = self.buttons.focus else { return };
+                        self.network_result = actions[i];
                         self.exit = true;
                     }
                     Keysym::Escape => self.exit = true,

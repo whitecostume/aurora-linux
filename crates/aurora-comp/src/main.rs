@@ -17,6 +17,7 @@ mod trust;
 use trust::*;
 mod resize;
 use resize::*;
+mod permission;
 mod window_mgmt;
 use window_mgmt::*;
 mod drm;

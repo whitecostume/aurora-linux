@@ -241,7 +241,7 @@ impl XdgShellHandler for App {
         let output = self.workspace_input_output();
         window.workspace = self.active_workspace(output);
         window.output = output;
-        self.windows.push(ManagedWindow::Xdg(Box::new(window)));
+        let output = self.insert_toplevel(window);
         self.announce_surface_output(&wl_surface, output);
         self.shell_dirty = true;
         // While locked, the lock surface keeps the keyboard and pointer; a
@@ -423,6 +423,7 @@ impl XdgShellHandler for App {
         self.persist_window(index);
         let window = self.windows.remove(index);
         if let ManagedWindow::Xdg(w) = &window
+            && w.permission_scope.is_none()
             && !self.settings.reduce_motion
             && w.mapped
             && !w.minimized
@@ -806,39 +807,6 @@ impl App {
         }
     }
 
-    pub(super) fn focus(&mut self, surface: &WlSurface) {
-        if self.locked {
-            return;
-        }
-        self.layer_keyboard_focus = None;
-        for window in &self.windows {
-            window.set_activated(window.surface() == surface);
-        }
-        let serial = self.next_serial();
-        let keyboard = self.keyboard.clone();
-        keyboard.set_focus(self, Some(surface.clone()), serial);
-        set_data_device_focus(&self.display_handle, &self.seat, surface.client());
-        self.active = Some(surface.clone());
-        if let Some(id) = self.active_id() {
-            self.remember_switcher_focus(id);
-        }
-        self.shell_dirty = true;
-    }
-
-    pub(super) fn raise_window(&mut self, index: usize) -> usize {
-        self.windows[index..].rotate_left(1);
-        self.windows.len() - 1
-    }
-
-    pub(super) fn focus_window_at(&mut self, index: usize) -> usize {
-        let index = self.raise_window(index);
-        if let Some(window) = self.windows.get(index).and_then(ManagedWindow::as_xdg) {
-            let surface = window.surface().clone();
-            self.focus(&surface);
-        }
-        index
-    }
-
     // Keep stack indices throughout. Filtering first and then enumerating
     // would address the wrong protocol whenever windows interleave.
     pub(super) fn window_hit(&self, location: Point<f64, Logical>) -> Option<(usize, Hit)> {
@@ -1062,7 +1030,7 @@ impl App {
         // remembered layout can be applied on map.
         let metadata_app_id = metadata.as_ref().and_then(|(_, app_id)| app_id.clone());
         let calendar = metadata_app_id.as_deref() == Some(aurora_common::calendar::APP_ID);
-        let restored = if newly_mapped {
+        let restored = if newly_mapped && self.windows[index].xdg().permission_scope.is_none() {
             metadata_app_id
                 .as_deref()
                 // Saved placement belongs to an app's first window. Later
@@ -2021,6 +1989,16 @@ impl App {
         if workspace >= self.workspace_count || index >= self.windows.len() {
             return;
         }
+        if self.windows[index]
+            .as_xdg()
+            .is_some_and(|w| w.permission_scope.is_some())
+        {
+            return;
+        }
+        let prompt = self.permission_for(self.windows[index].surface());
+        if let Some(i) = prompt {
+            self.windows[i].workspace = workspace;
+        }
         let window = &mut self.windows[index];
         if window.workspace == workspace {
             return;
@@ -2034,7 +2012,8 @@ impl App {
         window.workspace = workspace;
         let output = window.output;
         let x11 = matches!(window, ManagedWindow::X11(_));
-        if self.active.as_ref() == Some(window.surface())
+        if (self.active.as_ref() == Some(window.surface())
+            || prompt.is_some_and(|i| self.active.as_ref() == Some(self.windows[i].surface())))
             && workspace != self.active_workspace(output)
         {
             self.focus_workspace(output);
@@ -2472,6 +2451,12 @@ impl App {
     }
 
     pub(super) fn begin_minimize(&mut self, index: usize) {
+        if self.windows[index]
+            .as_xdg()
+            .is_some_and(|w| w.permission_scope.is_some())
+        {
+            return;
+        }
         let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         {
             let window = self.windows[index].xdg_mut();

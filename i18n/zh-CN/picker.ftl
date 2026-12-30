@@ -32,3 +32,6 @@ picker-all-files = 所有文件
 picker-filter-label = 类型
 picker-folders = 文件夹
 picker-path-placeholder = 输入路径并回车
+picker-perm-screenshot-heading = 允许应用截图？
+picker-perm-screenshot-request = 正在请求截取整个屏幕。
+picker-perm-screenshot-note = 仅共享一张截图，可能包含其他窗口的内容。

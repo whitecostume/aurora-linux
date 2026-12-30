@@ -187,6 +187,10 @@ fn start_prompt(id: &AppId) -> io::Result<Child> {
         .filter(|name| !name.trim().is_empty())
         .map_or_else(|| id.to_string(), |name| format!("{name} ({id})"));
     let mut command = Command::new(picker);
+    command.env(
+        "AURORA_PERMISSION_SCOPE",
+        aurora_appd::app_scope_name(id.as_str()),
+    );
     command.args(["--confirm-network", "--app", &app]);
     child_lifetime(&mut command);
     command.spawn()

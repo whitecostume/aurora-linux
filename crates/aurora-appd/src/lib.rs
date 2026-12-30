@@ -508,7 +508,7 @@ impl DbusProxy {
             .context("portals requested but DBUS_SESSION_BUS_ADDRESS is not set")?;
         let socket = space.runtime().join("bus");
         let _ = fs::remove_file(&socket);
-        let child = spawn_xdg_dbus_proxy(&address, &socket, true, false, None, extra_talk)?;
+        let child = spawn_xdg_dbus_proxy(&address, &socket, true, None, None, extra_talk)?;
         Ok(Self {
             child,
             socket,
@@ -550,7 +550,7 @@ impl DbusProxy {
             &address,
             &upstream_socket,
             policy.portals,
-            true,
+            Some(id),
             own_app_id,
             &policy.dbus_talk,
         ) {
@@ -596,7 +596,7 @@ fn spawn_xdg_dbus_proxy(
     address: &OsStr,
     socket: &Path,
     portals: bool,
-    tray_and_mpris: bool,
+    appimage: Option<&AppId>,
     own_app_id: Option<&str>,
     extra_talk: &[String],
 ) -> Result<Child> {
@@ -609,7 +609,10 @@ fn spawn_xdg_dbus_proxy(
             .arg("--talk=org.freedesktop.portal.Desktop")
             .arg("--see=org.freedesktop.portal.Desktop");
     }
-    if tray_and_mpris {
+    if let Some(id) = appimage {
+        // Identify the launch on the host proxy, never from the message body.
+        command.env("AURORA_CAPTURE_ID", id.as_str())
+            .arg("--call=org.freedesktop.impl.portal.desktop.aurora=org.aurora.AppImageScreenshot.Capture@/org/freedesktop/portal/desktop");
         command
             .arg("--talk=org.kde.StatusNotifierWatcher")
             .arg("--see=org.kde.StatusNotifierWatcher")
@@ -1466,7 +1469,17 @@ impl Sandbox {
             .arg("--ro-bind")
             .arg(&helper)
             .arg("/run/aurora-exec");
+        // Glycin normally starts its decoder with a nested bwrap, which
+        // cannot mount or unshare under our application seccomp profile.
+        let glycin = appimage.is_some() && Path::new("/usr/libexec/glycin-loaders/2+").is_dir();
+        if glycin {
+            command.args(["--symlink", "/run/aurora-exec", "/run/aurora-tools/bwrap"]);
+        }
 
+        let screenshot = appimage.is_some() && self.bus_socket.is_some() && self.policy.wayland;
+        if screenshot {
+            command.args(["--symlink", "/run/aurora-exec", "/run/aurora-tools/grim"]);
+        }
         let wayland = if self.policy.wayland {
             self.wayland_socket()
         } else {
@@ -1500,7 +1513,12 @@ impl Sandbox {
         let mut set = |key: &str, value: &OsStr| {
             command.arg("--setenv").arg(key).arg(value);
         };
-        set("PATH", OsStr::new("/usr/bin:/usr/sbin:/bin:/sbin"));
+        let path = if glycin || screenshot {
+            "/run/aurora-tools:/usr/bin:/usr/sbin:/bin:/sbin"
+        } else {
+            "/usr/bin:/usr/sbin:/bin:/sbin"
+        };
+        set("PATH", OsStr::new(path));
         set("HOME", OsStr::new("/app/home"));
         set("XDG_DATA_HOME", OsStr::new("/app/data"));
         set("XDG_CACHE_HOME", OsStr::new("/app/cache"));
@@ -1657,8 +1675,13 @@ fn wrap_in_user_scope(command: Command, key: &str, policy: &AppPolicy) -> Comman
 }
 
 pub fn app_scope_name(key: &str) -> String {
+    launch_scope(key, std::process::id())
+}
+
+/// The portal knows the appd pid from its authenticated proxy peer.
+pub fn launch_scope(key: &str, appd_pid: u32) -> String {
     let key = key.replace('.', "-");
-    format!("aurora-app-{key}-{}.scope", std::process::id())
+    format!("aurora-app-{key}-{appd_pid}.scope")
 }
 
 /// Select the installed ref while resolving policy by the application ID.

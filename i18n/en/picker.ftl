@@ -32,3 +32,6 @@ picker-all-files = All files
 picker-filter-label = Type
 picker-folders = Folders
 picker-path-placeholder = Enter path and press Enter
+picker-perm-screenshot-heading = Allow a screenshot?
+picker-perm-screenshot-request = wants to capture the entire screen.
+picker-perm-screenshot-note = One screenshot will be shared. It may include other windows.

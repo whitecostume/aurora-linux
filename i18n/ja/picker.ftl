@@ -32,3 +32,6 @@ picker-all-files = すべてのファイル
 picker-filter-label = 種類
 picker-folders = フォルダー
 picker-path-placeholder = パスを入力して Enter
+picker-perm-screenshot-heading = スクリーンショットを許可しますか？
+picker-perm-screenshot-request = が画面全体の撮影を求めています。
+picker-perm-screenshot-note = 他のウィンドウが写る場合があります。共有は1枚限りです。

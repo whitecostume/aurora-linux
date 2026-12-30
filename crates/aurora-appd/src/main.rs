@@ -18,8 +18,10 @@ use clap::{Parser, Subcommand};
 
 mod appimage_x11;
 mod autostart;
+mod glycin;
 mod ime_bus;
 mod network_consent;
+mod screenshot;
 mod wechat_appimage;
 
 #[derive(Parser)]
@@ -244,6 +246,18 @@ enum ImeEngineAction {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os()
+        .next()
+        .is_some_and(|arg| Path::new(&arg).file_name() == Some(OsStr::new("grim")))
+    {
+        return screenshot::run();
+    }
+    if std::env::args_os().next().as_deref() == Some(OsStr::new("/run/aurora-tools/bwrap"))
+        || (std::env::args_os().next().as_deref() == Some(OsStr::new("bwrap"))
+            && Path::new("/run/aurora-tools/bwrap").exists())
+    {
+        return glycin::run();
+    }
     if std::env::args_os()
         .next()
         .as_deref()

@@ -30,13 +30,20 @@ scene() {
     local status=0 expected="${6:-1}"
     local mode=--confirm-network
     if [[ "$name" == camera-* ]]; then mode=--confirm-camera; fi
-    local -a options=(--screenshot-frame 40 --screenshot "$OUT/$name.png")
-    if (( $# == 7 )); then options=(--test-click-frame 31 --test-click "$7"); fi
+    if [[ "$name" == screenshot-* ]]; then mode=--confirm-screenshot; fi
+    local -a options=(--screenshot-frame 80 --screenshot "$OUT/$name.png")
+    if (( $# == 7 )); then
+        if [[ "$7" == *TAB* ]]; then
+            options=(--test-installer-keys "$7")
+        else
+            options=(--test-click-frame 70 --test-click "$7")
+        fi
+    fi
     printf '{"dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"language":"zh-CN"}\n' \
         "$dark" "$accent" "$motion" "$transparency" > "$XDG_CONFIG_HOME/aurora/settings.json"
     rm -f "$AURORA_SESSION_FILE"
     "$BIN/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
-        --socket "$WAYLAND_DISPLAY" --exit-after-frames 65 \
+        --socket "$WAYLAND_DISPLAY" --exit-after-frames 105 \
         "${options[@]}" > "$TMP/comp.log" 2>&1 &
     COMP_PID=$!
     for _ in {1..80}; do
@@ -72,6 +79,16 @@ scene camera-blue true 0 false false
 scene camera-violet true 1 false false
 scene camera-amber true 3 false false
 scene camera-reduced true 2 true true
+scene screenshot-deny true 2 true false 11 369,289
+scene screenshot-once true 2 true false 0 473,289
+scene screenshot-key-deny true 2 true false 11 TABRET
+scene screenshot-key-once true 2 true false 0 TABTABRET
+scene screenshot-dark true 2 false false
+scene screenshot-light false 2 false false
+scene screenshot-blue true 0 false false
+scene screenshot-violet true 1 false false
+scene screenshot-amber true 3 false false
+scene screenshot-reduced true 2 true true
 
 python3 - "$OUT" <<'PY'
 from pathlib import Path
@@ -86,7 +103,8 @@ points = [(104, 145), (97, 145), (160, 145), (544, 145), (104, 132), (104, 324),
 sample = "%wx%h " + " ".join(f"%[pixel:p{{{x},{y}}}]" for x, y in points)
 scenes = dict(dark="3ddba0", light="0e9b6c", blue="406eff",
               violet="8b5cf6", amber="f59e0b", reduced="3ddba0")
-scenes.update({f"camera-{name}": color for name, color in scenes.copy().items()})
+scenes.update({f"{mode}-{name}": color for name, color in scenes.copy().items()
+               for mode in ("camera", "screenshot")})
 for name, color in scenes.items():
     result = check_output(["convert", str(directory / f"{name}.png"),
                            "-depth", "8", "-format", sample, "info:"], text=True)
@@ -101,7 +119,7 @@ for name, color in scenes.items():
     assert pixels[104, 132] == pixels[104, 324] == surface, name
     assert all(pixels[x, 145] != surface for x in (85, 558)), name
     assert all(pixels[x, 279] != surface for x in (332, 436)), name
-    assert (pixels[228, 279] == surface) == name.startswith("camera-"), name
+    assert (pixels[228, 279] == surface) == name.startswith(("camera-", "screenshot-")), name
     assert all(pixels[x, 279] == surface for x in (315, 418)), name
     assert pixels[435, 279] == pixels[435, 297] == accent, name
     assert pixels[435, 309] == surface, name

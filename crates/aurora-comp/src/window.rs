@@ -178,6 +178,7 @@ pub(super) struct X11Popup {
 }
 
 pub(super) struct XdgWindow {
+    pub permission_scope: Option<String>,
     pub common: WindowState,
     pub toplevel: ToplevelSurface,
     pub content_size: Size<i32, Logical>,
@@ -227,6 +228,7 @@ pub(super) struct XdgWindow {
 impl XdgWindow {
     pub fn new(toplevel: ToplevelSurface, id: u64) -> Self {
         Self {
+            permission_scope: None,
             common: WindowState::new(id, 0, 0, (80, 80).into(), String::new(), String::new()),
             toplevel,
             content_size: Size::from((800, 520)),
