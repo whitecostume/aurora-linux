@@ -60,11 +60,15 @@ pub struct SniGatePolicy {
     pub app_id: Option<String>,
     /// Additional well-known names explicitly permitted for talk by policy.
     pub extra_talk: Vec<String>,
+    /// AppImages without general portal access can only open web links
+    /// after the same launch was approved for networking.
+    pub web_access: Option<Arc<AtomicBool>>,
 }
 
 /// Active Unix-socket gatekeeper forwarding to an upstream D-Bus socket.
 pub struct SniBusGate {
     socket: PathBuf,
+    web_access: Option<Arc<AtomicBool>>,
     stop: Arc<AtomicBool>,
     accept_thread: Option<thread::JoinHandle<()>>,
 }
@@ -87,6 +91,7 @@ impl SniBusGate {
 
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let web_access=policy.web_access.clone();
         let policy = Arc::new(policy);
         let handle = thread::Builder::new()
             .name("aurora-sni-gate".to_string())
@@ -95,9 +100,14 @@ impl SniBusGate {
 
         Ok(Self {
             socket: client_socket,
+            web_access,
             stop,
             accept_thread: Some(handle),
         })
+    }
+
+    pub fn allow_web_links(&self) {
+        if let Some(access)=&self.web_access {access.store(true,Ordering::Release);}
     }
 
     pub fn stop(&mut self) {
@@ -605,8 +615,13 @@ fn check_disallowed_kde_message(
     if msg.len() < 16 || msg[1] != MSG_TYPE_METHOD_CALL {
         return None;
     }
-    let header = header?;
     let le = msg[0] == b'l';
+    if let Some(access)=&policy.web_access
+        && (header.is_none() || header.and_then(|h|h.member.as_deref())==Some("OpenURI"))
+        && !(access.load(Ordering::Acquire) && web_request(msg)) {
+        return Some(DeniedRequest {serial:read_u32(&msg[8..12],le),name:"OpenURI".into(),reason:"Web links require network access and an HTTP(S) URL".into()});
+    }
+    let header=header?;
     let body_len = read_u32(&msg[4..8], le) as usize;
     let serial = read_u32(&msg[8..12], le);
     let fields_len = read_u32(&msg[12..16], le) as usize;
@@ -662,6 +677,21 @@ fn check_disallowed_kde_message(
         });
     }
     None
+}
+
+/// Inspect the decoded arguments even when addressed to a unique bus
+/// name. The upstream proxy restricts the interface, member and object path.
+fn web_request(msg:&[u8])->bool{
+    let Ok(call)=gio::DBusMessage::from_blob(msg,gio::DBusCapabilityFlags::NONE) else {return false};
+    call.member().as_deref()==Some("OpenURI") && call.body().is_some_and(|body|
+        body.type_().as_str()=="(ssa{sv})" && body.child_value(1).str().is_some_and(web_url))
+}
+
+pub fn web_url(raw:&str)->bool{
+    use gio::glib::{Uri,UriFlags};
+    raw.len()<=65536 && !raw.chars().any(char::is_control) &&
+        Uri::parse(raw,UriFlags::NONE).is_ok_and(|u| matches!(u.scheme().as_str(),"http"|"https") &&
+            u.host().is_some_and(|host|!host.is_empty()))
 }
 
 fn read_dbus_string(body: &[u8], le: bool) -> Option<String> {
@@ -815,6 +845,7 @@ mod tests {
         let policy = SniGatePolicy {
             app_id: Some("com.qq.QQ".to_string()),
             extra_talk: Vec::new(),
+            web_access:None,
         };
 
         let allowed = build_request_name_call(7, "org.kde.StatusNotifierItem-1234-1");
@@ -885,6 +916,7 @@ mod tests {
         let kde_policy = SniGatePolicy {
             app_id: Some("org.kde.okular".to_string()),
             extra_talk: Vec::new(),
+            web_access:None,
         };
         let own_req = build_request_name_call(13, "org.kde.okular");
         let own_sub = build_request_name_call(14, "org.kde.okular.instance1");

@@ -178,4 +178,26 @@ ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of defau
 grep -q 'width=1920' "$tmp/ffprobe-multi.txt"
 grep -q 'height=1200' "$tmp/ffprobe-multi.txt"
 
+# Exercise the bootc encoder even on developer hosts that have FFmpeg.
+if command -v gst-launch-1.0 >/dev/null; then
+    mkdir "$tmp/gst-bin"
+    ln -s "$(command -v gst-launch-1.0)" "$tmp/gst-bin/"
+    gst_mp4="$tmp/gst-region.mp4"
+    PATH="$tmp/gst-bin" "$bin/aurora-screencast" --output Aurora-0 \
+        --record "$gst_mp4" --region 10,10,129,65 --fps 10 >"$tmp/rec-gst.log" 2>&1 &
+    gst_pid=$!
+    pids+=("$gst_pid")
+    wait_for_log "$tmp/rec-gst.log" 'recording-started .* size 129x65'
+    kill -INT "$gst_pid"
+    wait "$gst_pid"
+    ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height \
+        -of default=nw=1 "$gst_mp4" >"$tmp/ffprobe-gst.txt"
+    grep -qx 'codec_name=h264' "$tmp/ffprobe-gst.txt"
+    grep -qx 'width=130' "$tmp/ffprobe-gst.txt"
+    grep -qx 'height=66' "$tmp/ffprobe-gst.txt"
+    ffmpeg -v error -xerror -i "$gst_mp4" -f null -
+else
+    echo "Skipping GStreamer recording (gst-launch-1.0 is unavailable)"
+fi
+
 echo "Capture (UF46) end-to-end suite passed: $out"

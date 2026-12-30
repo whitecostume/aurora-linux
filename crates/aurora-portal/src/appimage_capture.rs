@@ -12,9 +12,9 @@ pub(super) struct Capture {
 }
 
 #[derive(PartialEq, Eq)]
-struct Launch {
-    id: AppId,
-    scope: String,
+pub(super) struct Launch {
+    pub id: AppId,
+    pub scope: String,
     image: PathBuf,
     generation: String,
 }
@@ -26,7 +26,7 @@ impl Launch {
     }
 }
 
-fn identity(pid: u32) -> Option<Launch> {
+pub(super) fn identity(pid: u32) -> Option<Launch> {
     let proc = PathBuf::from(format!("/proc/{pid}"));
     if fs::read_link(proc.join("exe")).ok()?
         != Path::new("/usr/bin/xdg-dbus-proxy").canonicalize().ok()?

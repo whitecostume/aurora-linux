@@ -39,6 +39,7 @@ pub fn run(
     policy: &AppPolicy,
     app: &Command,
     flatpak: bool,
+    proxy: Option<&aurora_appd::DbusProxy>,
 ) -> Result<Option<ExitStatus>> {
     if !managed_network_resolver()?.is_file()
         || flatpak && !env::current_exe()?.with_file_name(FLATPAK_BWRAP).is_file()
@@ -121,7 +122,10 @@ pub fn run(
                 };
                 if allow {
                     match start_forwarder(tap.as_raw_fd()) {
-                        Ok(child) => forwarder = Some(ManagedChild(child)),
+                        Ok(child) => {
+                            if let Some(proxy)=proxy {proxy.allow_web_links();}
+                            forwarder = Some(ManagedChild(child));
+                        },
                         Err(error) => {
                             eprintln!("aurora-appd: network forwarding failed for {id}: {error}")
                         }

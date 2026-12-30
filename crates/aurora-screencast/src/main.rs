@@ -212,7 +212,19 @@ impl VideoEncoder {
         let size = format!("{width}x{height}");
         let fps_str = fps.to_string();
 
-        // Try ffmpeg first; fall back to gst-launch-1.0 when ffmpeg is absent.
+        // A reduced FFmpeg build can be installed without the requested encoder.
+        let codec = if ext == "webm" { "libvpx" } else { "libx264" };
+        let has_ffmpeg_encoder = Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .any(|line| line.split_whitespace().nth(1) == Some(codec))
+            });
         let mut ffmpeg = Command::new("ffmpeg");
         ffmpeg.args([
             "-y",
@@ -234,7 +246,7 @@ impl VideoEncoder {
         if ext == "webm" {
             ffmpeg.args([
                 "-c:v",
-                "libvpx",
+                codec,
                 "-b:v",
                 "4M",
                 "-deadline",
@@ -247,7 +259,7 @@ impl VideoEncoder {
         } else {
             ffmpeg.args([
                 "-c:v",
-                "libx264",
+                codec,
                 "-preset",
                 "ultrafast",
                 "-pix_fmt",
@@ -262,59 +274,38 @@ impl VideoEncoder {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
 
-        if let Ok(mut child) = ffmpeg.spawn() {
+        if has_ffmpeg_encoder && let Ok(mut child) = ffmpeg.spawn() {
             let stdin = child.stdin.take();
             return Ok(Self { child, stdin });
         }
 
         // GStreamer fallback (openh264 / vp8enc in Fedora bootc image).
-        let caps =
-            format!("video/x-raw,format=BGRx,width={width},height={height},framerate={fps}/1");
-        let pipeline = if ext == "webm" {
-            vec![
-                "-q",
-                "fdsrc",
-                "!",
-                "rawvideoparse",
-                "use-sink-caps=false",
-                &caps,
-                "!",
-                "videoconvert",
-                "!",
-                "vp8enc",
-                "deadline=1",
-                "!",
-                "webmmux",
-                "!",
-                "filesink",
-            ]
-        } else {
-            vec![
-                "-q",
-                "fdsrc",
-                "!",
-                "rawvideoparse",
-                "use-sink-caps=false",
-                &caps,
-                "!",
-                "videoconvert",
-                "!",
-                "openh264enc",
-                "!",
-                "mp4mux",
-                "!",
-                "filesink",
-            ]
-        };
         let mut gst = Command::new("gst-launch-1.0");
-        gst.args(&pipeline)
+        gst.args(["-q", "fdsrc", "!", "rawvideoparse", "format=bgrx"])
+            .arg(format!("width={width}"))
+            .arg(format!("height={height}"))
+            .arg(format!("framerate={fps}/1"))
+            .args(["!", "videoconvert", "!", "video/x-raw,format=I420"]);
+        if ext == "webm" {
+            gst.args(["!", "vp8enc", "deadline=1", "!", "webmmux"]);
+        } else {
+            // Region captures may be odd-sized. Pad as in the FFmpeg path.
+            if width % 2 != 0 || height % 2 != 0 {
+                gst.args(["!", "videobox"])
+                    .arg(format!("right={}", -(width % 2)))
+                    .arg(format!("bottom={}", -(height % 2)));
+            }
+            // OpenH264 emits byte-stream H.264; MP4 needs AVC framing.
+            gst.args(["!", "openh264enc", "!", "h264parse", "!", "mp4mux"]);
+        }
+        gst.args(["!", "filesink"])
             .arg(format!("location={}", path.display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
         let mut child = gst
             .spawn()
-            .context("neither ffmpeg nor gst-launch-1.0 could be started for screen recording")?;
+            .context("starting GStreamer recording without a usable FFmpeg encoder")?;
         let stdin = child.stdin.take();
         Ok(Self { child, stdin })
     }

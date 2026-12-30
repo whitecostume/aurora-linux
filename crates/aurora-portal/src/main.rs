@@ -11,6 +11,7 @@
 mod access;
 mod app_chooser;
 mod appimage_capture;
+mod appimage_links;
 mod clipboard;
 mod docs;
 mod file_manager;
@@ -1276,16 +1277,20 @@ impl FileChooserBackend {
         #[zbus(connection)] connection: &zbus::Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let _ = (handle, parent_window, title);
+        let _ = (parent_window, title);
         let directory = options
             .get("directory")
             .and_then(|value| bool::try_from(value).ok())
             .unwrap_or(false);
         let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
-        let host_path = self.frontend_delivers(connection, &header, &app_id).await;
+        let Ok(launch)=appimage_links::chooser_launch(connection,&header,&handle).await else {return (2,HashMap::new());};
+        let host_path = launch.is_none() && self.frontend_delivers(connection, &header, &app_id).await;
+        let app_id=launch.as_ref().map_or(app_id,|app|app.id.to_string());
+        let current_folder=current_folder.filter(|_|launch.is_none());
         match self
             .pick(
                 &app_id,
+                launch.is_some(),
                 directory,
                 host_path,
                 &filters,
@@ -1313,10 +1318,13 @@ impl FileChooserBackend {
         #[zbus(connection)] connection: &zbus::Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let _ = (handle, parent_window, title);
+        let _ = (parent_window, title);
         let name = option_string(&options, "current_name").unwrap_or_else(|| "untitled".into());
         let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
-        let host_path = self.frontend_delivers(connection, &header, &app_id).await;
+        let Ok(launch)=appimage_links::chooser_launch(connection,&header,&handle).await else {return (2,HashMap::new());};
+        let host_path = launch.is_none() && self.frontend_delivers(connection, &header, &app_id).await;
+        let app_id=launch.as_ref().map_or(app_id,|app|app.id.to_string());
+        let current_folder=current_folder.filter(|_|launch.is_none());
         match self
             .pick_save(
                 &app_id,
@@ -1390,9 +1398,11 @@ impl FileChooserBackend {
                         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn pick(
         &self,
         app_id: &str,
+        appimage:bool,
         directory: bool,
         host_path: bool,
         filters: &[PortalFilter],
@@ -1411,7 +1421,15 @@ impl FileChooserBackend {
         if (directory && !path.is_dir()) || (!directory && !path.is_file()) {
             bail!("selected path does not match the requested type");
         }
-        let uri = self.deliver(app_id, &path, false, host_path)?;
+        let uri = if appimage {
+            let id=AppId::parse(app_id)?;
+            let name=match self.docs.as_ref().map(|docs|docs.binding(app_id)){
+                Some(docs::Binding::Current)=>self.docs.as_ref().unwrap().share_readonly(app_id,&path)?,
+                Some(docs::Binding::Stale)=>bail!("stale AppImage document mount"),
+                _=>copy_readonly_drop_into_appspace(&id,&path)?,
+            };
+            format!("file:///app/home/portal/{}",encode_uri_component(&name))
+        } else {self.deliver(app_id, &path, false, host_path)?};
         Ok((uri, chosen_filter))
     }
 
