@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from pathlib import Path
+from rust_test_layout import is_unit_test_file
 import re
 import subprocess
 import sys
@@ -41,7 +42,7 @@ ALLOWLIST_PREFIXES = (
 
 
 def is_allowlisted(relpath: str) -> bool:
-    if relpath.endswith("/build.rs"):
+    if relpath.endswith("/build.rs") or is_unit_test_file(Path(relpath)):
         return True
     parts = relpath.split("/")
     if len(parts) >= 3 and parts[2] in ("tests", "examples", "benches"):

@@ -28,12 +28,15 @@ i18n-check:
 ui-layout:
     python3 scripts/test-ui-layout.py
 
+test-layout:
+    python3 scripts/rust_test_layout.py
+
 # Enforce non-increasing line-count budgets for refactored large files (A2).
 line-budget:
     ./scripts/test-line-budget.sh
 
 # Format, lint and test the whole workspace (production + test-hooks feature).
-check: line-endings line-budget i18n-check ui-layout skia-shared-lib
+check: line-endings line-budget test-layout i18n-check ui-layout skia-shared-lib
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p aurora-comp --features test-hooks --all-targets -- -D warnings
