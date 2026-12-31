@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Settings now shows network and screenshot permissions on dedicated pages for each app.\n- Flatpak and AppImage apps can request screenshots through Aurora's desktop portal. Saved grants apply to the current installation and can be revoked in Settings.\n- Screen sharing through the desktop portal asks for your approval. System tray menus now support submenus and keyboard navigation.\n- AppImages use desktop portals to pick files and request permission before opening web links. Startup compatibility also improves for some Chromium-based AppImages.\n- VS Code installed through Flatpak stays open when its window reloads, and opening a link can bring an existing Wayland browser window forward.\n- Dragging a selection box on the desktop updates more smoothly and includes the final pointer position when you release the button."
+}
