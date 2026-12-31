@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## Build Fix\n\n- Image builds can download the Rime Wanxiang language model from the public release page if the GitHub API download fails. The build still verifies the model against the pinned SHA-256 checksum."
+}
