@@ -10,8 +10,8 @@
 
 mod access;
 mod app_chooser;
-mod appimage_capture;
 mod appimage_links;
+mod capture;
 mod clipboard;
 mod docs;
 mod file_manager;
@@ -919,7 +919,10 @@ async fn verified_frontend(connection: &zbus::Connection, header: &Header<'_>) -
     expected.canonicalize().is_ok_and(|exe| path == exe)
 }
 
+#[derive(Clone)]
 struct ScreenshotBackend {
+    picker: PathBuf,
+    docs: Option<docs::DocStore>,
     control: PathBuf,
     directory: PathBuf,
 }
@@ -935,16 +938,15 @@ impl ScreenshotBackend {
         #[zbus(connection)] connection: &zbus::Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        let _ = (handle, app_id, parent_window, options);
+        let _ = (parent_window, options);
         // A client must not use this signed process as a capture proxy by
         // calling the implementation interface directly. Bind the sender
         // to both the bus owner and the installed desktop portal executable.
         if !verified_frontend(connection, &header).await {
             return (2, HashMap::new());
         }
-        match self.capture() {
-            Ok(path) => {
-                let uri = format!("file://{}", path.display());
+        match self.desktop_request(connection, &handle, &app_id).await {
+            Ok(uri) => {
                 let mut results = HashMap::new();
                 if let Ok(value) = OwnedValue::try_from(Value::from(uri)) {
                     results.insert("uri".to_string(), value);
@@ -1976,6 +1978,12 @@ fn main() -> Result<()> {
     };
     let doc_store = doc_service.as_ref().map(|service| service.store());
     let documents_mount = runtime.join("aurora").join("doc");
+    let screenshots = ScreenshotBackend {
+        picker: picker.clone(),
+        docs: doc_store.clone(),
+        control: control_socket.clone(),
+        directory: screenshot_directory.clone(),
+    };
     let screencast = env::current_exe()
         .ok()
         .and_then(|exe| {
@@ -2013,22 +2021,12 @@ fn main() -> Result<()> {
         .context("exporting notification interface")?
         .serve_at(
             OBJECT_PATH,
-            appimage_capture::Capture {
-                picker: picker.clone(),
-                backend: ScreenshotBackend {
-                    control: control_socket.clone(),
-                    directory: screenshot_directory.clone(),
-                },
+            capture::Capture {
+                backend: screenshots.clone(),
             },
         )
-        .context("exporting AppImage capture")?
-        .serve_at(
-            OBJECT_PATH,
-            ScreenshotBackend {
-                control: control_socket,
-                directory: screenshot_directory.clone(),
-            },
-        )
+        .context("exporting sandbox capture")?
+        .serve_at(OBJECT_PATH, screenshots)
         .context("exporting screenshot interface")?
         .serve_at(
             OBJECT_PATH,

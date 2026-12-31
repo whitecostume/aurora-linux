@@ -684,7 +684,10 @@ fn run(
     );
     if let Some(proxy) = dbus_proxy.as_ref() {
         sandbox.set_bus_socket(Some(proxy.socket().to_path_buf()));
-        if policy.wayland && appimage.is_some() && let Err(err)=sandbox.enable_capture_compat() {
+        if policy.wayland
+            && appimage.is_some()
+            && let Err(err) = sandbox.enable_capture_compat()
+        {
             eprintln!("capture compatibility unavailable: {err:#}");
         }
     }
@@ -839,8 +842,8 @@ fn run_flatpak(
         space.root().display(),
         resolved.signature.label()
     );
-    let capture =
-        aurora_appd::capture_compat::flatpak(&id, &resolved.policy, target).unwrap_or_else(|err| {
+    let capture = aurora_appd::capture_compat::flatpak(&id, &resolved.policy, target)
+        .unwrap_or_else(|err| {
             eprintln!("capture compatibility unavailable: {err:#}");
             None
         });

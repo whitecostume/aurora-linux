@@ -128,6 +128,62 @@ pub(super) fn screencopy_region(
     map_capture_region(output_source, full_scene, scene_scale, logical_region)
 }
 
+// Resolve the authenticated proxy's appd parent against kernel credentials.
+// Neither the Wayland app_id nor a client-supplied window title proves identity.
+fn launched_by(mut pid: i32, appd: u32) -> bool {
+    if appd <= 1 {
+        return false;
+    }
+    for _ in 0..32 {
+        if pid <= 1 {
+            break;
+        }
+        if pid as u32 == appd {
+            return true;
+        }
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+            break;
+        };
+        let Some(parent) = status.lines().find_map(|s| s.strip_prefix("PPid:")) else {
+            break;
+        };
+        let Ok(next) = parent.trim().parse() else {
+            break;
+        };
+        pid = next;
+    }
+    false
+}
+
+impl App {
+    pub(super) fn prepare_selection(&mut self, appd: u32) {
+        use smithay::reexports::wayland_server::Resource;
+        self.capture_owner = self.active_window().and_then(|w| {
+            let client = w.surface().client()?;
+            let pid = client.get_data::<crate::ClientState>()?.pid?;
+            launched_by(pid, appd).then(|| (w.surface().clone(), std::time::Instant::now()))
+        });
+    }
+
+    pub(super) fn consume_selection(&mut self, index: usize, surface: &crate::WlSurface) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        let Some((owner, at)) = &self.capture_owner else {
+            return false;
+        };
+        if self.locked || at.elapsed() >= std::time::Duration::from_secs(2) || !owner.is_alive() {
+            self.capture_owner = None;
+            return false;
+        }
+        if owner == surface || owner.client() != surface.client() || owner.client().is_none() {
+            return false;
+        }
+        // Only the next window from the original client may use the hint.
+        self.capture_owner = None;
+        let window = self.windows[index].xdg();
+        !window.ssd && window.title.is_empty() && window.permission_scope.is_none()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

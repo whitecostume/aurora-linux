@@ -29,9 +29,9 @@ use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+pub mod capture_compat;
 mod gpu;
 pub mod ime_engine;
-pub mod capture_compat;
 pub mod screenshot_grants;
 pub mod sni_gate;
 
@@ -662,6 +662,7 @@ fn spawn_xdg_dbus_proxy(
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Settings.ReadAll@/org/freedesktop/portal/desktop")
+                .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Screenshot.Screenshot@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.OpenFile@/org/freedesktop/portal/desktop")
                 .arg("--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFile@/org/freedesktop/portal/desktop")
                 .arg("--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Response@/org/freedesktop/portal/desktop/request/*");
@@ -1904,7 +1905,9 @@ fn build_flatpak_command_with_drm(
     if file.is_some() {
         command.arg("--file-forwarding");
     }
-    if policy.wayland && let Some(capture)=target.capture {
+    if policy.wayland
+        && let Some(capture) = target.capture
+    {
         capture.options(&mut command);
     }
     command.arg("--env=XDG_CURRENT_DESKTOP=Aurora");

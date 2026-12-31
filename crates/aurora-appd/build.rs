@@ -15,7 +15,11 @@ fn main() {
             pkg.args(["--libs", "gio-unix-2.0", "libpng"]);
         }
         let deps = pkg.output().expect("pkg-config");
-        assert!(deps.status.success(), "{}", String::from_utf8_lossy(&deps.stderr));
+        assert!(
+            deps.status.success(),
+            "{}",
+            String::from_utf8_lossy(&deps.stderr)
+        );
         let status = Command::new("cc")
             .args(["-O2", "-fPIC", "-Wall", "-Werror", "-Wl,-z,relro,-z,now"])
             .arg(format!("src/{source}"))
@@ -23,7 +27,8 @@ fn main() {
             .args(String::from_utf8_lossy(&deps.stdout).split_whitespace())
             .arg("-o")
             .arg(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(output))
-            .status().expect("compile capture compatibility helpers");
+            .status()
+            .expect("compile capture compatibility helpers");
         assert!(status.success(), "building {output} failed");
     }
     println!("cargo:rerun-if-changed=src/flatpak_init.rs");

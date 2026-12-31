@@ -70,8 +70,9 @@ pub fn run(command: &[OsString]) -> Result<ExitStatus> {
     // Only the payload using this private X server needs Xlib compatibility.
     // The satellite, Xwayland and the outer sandbox supervisor stay untouched.
     if Path::new("/run/aurora-capture/x11-capture.so").is_file() {
-        payload.env("LD_PRELOAD","/run/aurora-capture/x11-capture.so")
-            .env("AURORA_CAPTURE_IO","/run/aurora-capture/capture-io.so");
+        payload
+            .env("LD_PRELOAD", "/run/aurora-capture/x11-capture.so")
+            .env("AURORA_CAPTURE_IO", "/run/aurora-capture/capture-io.so");
     }
     let mut payload = payload.spawn().context("starting the AppImage payload")?;
     server.wait(listener, &mut payload)

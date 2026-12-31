@@ -53,6 +53,9 @@ pub enum ControlRequest {
     Snapshot,
     #[serde(rename = "screenshot")]
     Screenshot { path: String },
+    /// Portal-only placement hint. No pixels or capture permission are granted.
+    #[serde(rename = "screenshot.selection")]
+    SelectionWindow { appd_pid: u32 },
     /// Bounded observation window for live desktop performance sampling.
     #[serde(rename = "perf.sample")]
     PerfSample {
@@ -180,6 +183,7 @@ impl ControlRequest {
             Self::Hello { .. } => "hello",
             Self::Snapshot => "snapshot",
             Self::Screenshot { .. } => "screenshot",
+            Self::SelectionWindow { .. } => "screenshot.selection",
             Self::PerfSample { .. } => "perf.sample",
             Self::DisplayList => "display.list",
             Self::DisplayScale { .. } => "display.scale",
@@ -213,6 +217,7 @@ const KNOWN_CONTROL_KINDS: &[&str] = &[
     "hello",
     "snapshot",
     "screenshot",
+    "screenshot.selection",
     "perf.sample",
     "display.list",
     "display.scale",

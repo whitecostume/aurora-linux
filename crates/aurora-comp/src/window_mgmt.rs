@@ -1281,19 +1281,7 @@ impl App {
         }
 
         if newly_mapped {
-            // QQ opens an untitled, undecorated selection window after a
-            // capture without asking xdg-shell to cover the desktop.
-            if !self.locked
-                && !self.windows[index].xdg().ssd
-                && self.windows[index].title.is_empty()
-                && self.capture_owner.as_ref().is_some_and(|(owner, at)| {
-                    at.elapsed() < Duration::from_secs(2)
-                        && owner != surface
-                        && owner.client().is_some()
-                        && owner.client() == surface.client()
-                })
-            {
-                self.capture_owner = None;
+            if self.consume_selection(index, surface) {
                 self.set_fullscreen(index, true);
             }
             if self.windows[index].maximized && !self.windows[index].xdg().fullscreen {

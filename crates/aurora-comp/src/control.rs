@@ -238,9 +238,10 @@ impl App {
     /// the same trust as the compositor's own configuration: display changes,
     /// screenshots and their errors.
     fn handle_control_request(&mut self, request: ControlRequest, mut stream: UnixStream) {
-        // Synthetic input is only for the portal. The socket path itself is
-        // not a capability: any same-user process can guess it.
-        if request.is_input() && !control_input_allowed(&stream) {
+        // Only the trusted portal can inject input or arm a selection window.
+        let portal_only =
+            request.is_input() || matches!(request, ControlRequest::SelectionWindow { .. });
+        if portal_only && !control_input_allowed(&stream) {
             warn!(
                 kind = request.kind(),
                 "refusing input injection from an untrusted control client"
@@ -252,7 +253,7 @@ impl App {
             );
             return;
         }
-        if request.is_input() && self.locked {
+        if portal_only && self.locked {
             // Synthetic input must not be able to type into the lock screen.
             respond_control_err(
                 &mut stream,
@@ -282,6 +283,10 @@ impl App {
             ControlRequest::Snapshot => {
                 let data = serde_json::to_string(&self.shell_snapshot()).unwrap_or_default();
                 respond_control_data(&mut stream, &data);
+            }
+            ControlRequest::SelectionWindow { appd_pid } => {
+                self.prepare_selection(appd_pid);
+                respond_control_ok(&mut stream);
             }
             ControlRequest::Screenshot { path } => {
                 if path.is_empty() {

@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct Launch {
     pub id: AppId,
     pub scope: String,
+    pub appd_pid: Option<u32>,
     pub image: PathBuf,
     pub generation: String,
 }
@@ -50,6 +51,7 @@ pub(super) fn identity(pid: u32) -> Option<Launch> {
     .ok()?
     .to_owned();
     Some(Launch {
+        appd_pid: Some(parent),
         id,
         scope,
         image,
@@ -80,12 +82,17 @@ pub(super) async fn request_launch(
     if !verified_frontend(conn, header).await {
         return Ok(None);
     }
+    Ok(identity(request_pid(conn, handle).await?))
+}
+
+/// Called only after authenticating the desktop portal frontend.
+pub(super) async fn request_pid(conn: &zbus::Connection, handle: &OwnedObjectPath) -> Result<u32> {
     let sender = request_sender(handle.as_str()).context("invalid desktop request")?;
     let bus = fdo::DBusProxy::new(conn).await?;
     let pid = bus
         .get_connection_unix_process_id(BusName::try_from(sender.as_str())?)
         .await?;
-    Ok(identity(pid))
+    Ok(pid)
 }
 
 #[cfg(test)]

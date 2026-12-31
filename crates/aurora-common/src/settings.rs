@@ -88,7 +88,7 @@ pub struct Settings {
     /// Installed applications explicitly added to the next graphical login.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub startup_apps: BTreeMap<String, bool>,
-    /// Approval is scoped to one installed AppImage generation. Absence means ask.
+    /// Approval is scoped to one AppImage or Flatpak installation generation. Absence means ask.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub screenshot_grants: BTreeMap<String, String>,
     /// XDG autostart overrides, keyed by the desktop filename stem.

@@ -591,12 +591,6 @@ pub(super) fn render_scene(
     if let Some((path, mut stream)) = state.pending_screenshot.take() {
         match capture_offscreen(renderer, target, buffer_size, &path) {
             Ok(()) => {
-                // Only the same Wayland client can consume this short-lived
-                // placement hint. It conveys no access to the captured file.
-                state.capture_owner = state
-                    .active_window()
-                    .filter(|w| w.app_id.eq_ignore_ascii_case("qq") || w.app_id == "com.qq.QQ")
-                    .map(|w| (w.surface().clone(), Instant::now()));
                 info!(path = %path.display(), "portal screenshot written");
                 control::respond_control_ok(&mut stream);
             }

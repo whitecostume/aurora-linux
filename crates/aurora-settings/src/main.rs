@@ -220,7 +220,12 @@ fn load_sandbox_summary() -> SandboxSummary {
             };
             let generation = aurora_appd::screenshot_grants::generation(&path).ok()?;
             Some(ScreenshotAccess {
-                enabled: aurora_appd::screenshot_grants::matches(&settings, &id, &generation),
+                enabled: aurora_appd::screenshot_grants::matches_installation(
+                    &settings,
+                    &id,
+                    &path,
+                    &generation,
+                ),
                 path,
                 generation,
             })
