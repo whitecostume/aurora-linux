@@ -18,6 +18,12 @@ RIME_ICE_URL="${AURORA_RIME_ICE_URL:-https://codeload.github.com/iDvel/rime-ice/
 RIME_ICE_SHA256="${AURORA_RIME_ICE_SHA256:-5e83281482af949fef9e34fb034432f874ec47d537a11f7210cce2965e35960c}"
 
 GRAMMAR_URL="${AURORA_RIME_GRAMMAR_URL:-https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/assets/920606382}"
+GRAMMAR_FALLBACK=""
+# Shared runners can hit anonymous API limits. The public LTS link may
+# move, so require the same digest and never bypass a configured mirror.
+if [[ -z "${AURORA_RIME_GRAMMAR_URL:-}" ]]; then
+    GRAMMAR_FALLBACK="https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram"
+fi
 GRAMMAR_SHA256="${AURORA_RIME_GRAMMAR_SHA256:-f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b}"
 
 while (( $# > 0 )); do
@@ -62,8 +68,13 @@ mkdir -p "$CACHE"
 work=$(mktemp -d "$CACHE/.rime-stage.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
+download() {
+    curl --fail --silent --show-error --location --retry 3 \
+        --header 'Accept: application/octet-stream' --output "$1" "$2"
+}
+
 fetch() {
-    local name="$1" url="$2" expected="$3" digest
+    local name="$1" url="$2" expected="$3" fallback="${4:-}" digest
     [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid SHA-256 for $name" >&2; return 1; }
     local cached="$CACHE/${expected,,}-$name"
     if [[ ! -f "$cached" ]]; then
@@ -71,19 +82,26 @@ fetch() {
             echo "Missing offline Rime asset: $cached" >&2
             return 1
         fi
-        curl --fail --silent --show-error --location --retry 3 \
-            --header 'Accept: application/octet-stream' --output "$work/$name" "$url"
-        digest=$(sha256sum <"$work/$name")
+        # Bash can clear errexit inside the command substitutions below.
+        if ! download "$work/$name" "$url"; then
+            if [[ -z "$fallback" ]]; then
+                echo "Download failed for $name" >&2
+                return 1
+            fi
+            echo "GitHub API download failed for $name, trying the public release URL" >&2
+            download "$work/$name" "$fallback" || return 1
+        fi
+        digest=$(sha256sum <"$work/$name") || return 1
         [[ "${digest%% *}" == "${expected,,}" ]] || { echo "SHA-256 mismatch for $name" >&2; return 1; }
-        mv -f -- "$work/$name" "$cached"
+        mv -f -- "$work/$name" "$cached" || return 1
     fi
-    digest=$(sha256sum <"$cached")
+    digest=$(sha256sum <"$cached") || return 1
     [[ "${digest%% *}" == "${expected,,}" ]] || { echo "SHA-256 mismatch for $cached" >&2; return 1; }
     printf '%s\n' "$cached"
 }
 
 ice=$(fetch rime-ice.tar.gz "$RIME_ICE_URL" "$RIME_ICE_SHA256")
-grammar=$(fetch wanxiang-lts-zh-hans.gram "$GRAMMAR_URL" "$GRAMMAR_SHA256")
+grammar=$(fetch wanxiang-lts-zh-hans.gram "$GRAMMAR_URL" "$GRAMMAR_SHA256" "$GRAMMAR_FALLBACK")
 mkdir "$work/source"
 tar -xzf "$ice" --strip-components=1 -C "$work/source"
 test -s "$work/source/rime_ice.schema.yaml"
